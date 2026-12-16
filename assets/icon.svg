@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>interlyQ app icon</title>
+  <!-- App / tray icon: Answer Bubble on a navy tile, scaled to sit optically centred -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00FFD1"/>
+      <stop offset="1" stop-color="#00A8FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="#0A0A14"/>
+  <g transform="translate(30 28) scale(0.76)">
+    <path fill="url(#g)" fill-rule="evenodd" d="M124 24a96 96 0 1 0 56.4 173.7L236 240L205.4 170.9A96 96 0 0 0 124 24z
+      M84 102a18 18 0 1 0 0 36a18 18 0 1 0 0-36z
+      M120 104h52a16 16 0 0 1 0 32h-52a16 16 0 0 1 0-32z"/>
+  </g>
+</svg>

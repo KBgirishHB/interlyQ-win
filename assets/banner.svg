@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <title>interlyQ: live meeting copilot</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00FFD1"/>
+      <stop offset="1" stop-color="#00A8FF"/>
+    </linearGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101026"/>
+      <stop offset="1" stop-color="#0A0A14"/>
+    </linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#00FFD1" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#00A8FF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- glass card -->
+  <rect width="1200" height="320" rx="28" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="27" fill="none" stroke="#00A8FF" stroke-opacity="0.45" stroke-width="2"/>
+
+  <!-- mark -->
+  <g transform="translate(70 48) scale(0.88)">
+    <path fill="url(#g)" fill-rule="evenodd" d="M124 24a96 96 0 1 0 56.4 173.7L236 240L205.4 170.9A96 96 0 0 0 124 24z
+      M84 104a16 16 0 1 0 0 32a16 16 0 1 0 0-32z
+      M120 106h52a14 14 0 0 1 0 28h-52a14 14 0 0 1 0-28z"/>
+  </g>
+
+  <!-- wordmark + tagline (system font) -->
+  <text x="330" y="172" font-family="'Segoe UI', 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif"
+        font-size="104" font-weight="700" letter-spacing="-2" fill="#EAFFFB">interly<tspan fill="url(#g)">Q</tspan></text>
+  <text x="334" y="226" font-family="'Segoe UI', 'SF Pro Text', 'Helvetica Neue', Arial, sans-serif"
+        font-size="30" fill="#9FB7C9">Hears the question. Streams the answer.</text>
+
+  <!-- streaming bullets: the answer arriving -->
+  <g transform="translate(905 92)">
+    <circle cx="8" cy="8" r="8" fill="#00FFD1"/><rect x="30" y="1" width="200" height="14" rx="7" fill="url(#fade)"/>
+    <circle cx="8" cy="64" r="8" fill="#00FFD1" fill-opacity="0.8"/><rect x="30" y="57" width="160" height="14" rx="7" fill="url(#fade)" opacity="0.8"/>
+    <circle cx="8" cy="120" r="8" fill="#00FFD1" fill-opacity="0.55"/><rect x="30" y="113" width="96" height="14" rx="7" fill="url(#fade)" opacity="0.55"/>
+    <rect x="140" y="110" width="4" height="20" rx="2" fill="#00FFD1"/>
+  </g>
+  <!-- live dot -->
+  <circle cx="1140" cy="44" r="7" fill="#FF3B5C"/>
+  <text x="1080" y="51" font-family="'Segoe UI', Arial, sans-serif" font-size="18" font-weight="700" fill="#FF3B5C">LIVE</text>
+</svg>

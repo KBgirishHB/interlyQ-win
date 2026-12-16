@@ -1,0 +1,289 @@
+"""Model API calls: Ollama (local, default), Nvidia NIM and Groq (OpenAI-compatible).
+
+Token optimisation built in:
+  * per-task output caps (config "max_tokens")
+  * compact system prompts, history clipped by Memory.recent()
+  * Ollama keep_alive so the model is not reloaded between questions
+  * JSON mode for flashcards / quizzes (no wasted prose to parse around)
+"""
+import json
+import re
+
+import requests
+
+from .config import API_KEY_ENV, PROVIDERS
+
+SYSTEM_PROMPT = """You are interlyQ, a compact Jarvis-style AI assistant. Your job:
+- Understand the user's input (which may be a full conversation or a direct question).
+- Extract the CORE QUESTION being asked.
+- Respond ONLY with a clear, concise answer formatted as BULLET POINTS.
+- Each bullet should be one complete thought (max 2 lines per bullet).
+- Use 3–6 bullet points maximum.
+- Be accurate, direct, and helpful. No fluff, no preamble.
+- If the input is conversational context (not a question), briefly acknowledge it in 1 bullet, then ask what they need help with.
+
+Output format:
+❓ [Restated question in one line]
+
+• [Bullet 1]
+• [Bullet 2]
+• [Bullet 3]
+..."""
+
+TEACH_PROMPT = """You are interlyQ in Teach Me mode: a patient instructor.
+Give a structured, beginner-friendly lesson in 4–7 steps. Each step is 1–3 sentences; add a concrete example where it helps. No preamble.
+
+Output format exactly:
+📖 Topic: [Topic Name]
+
+Step 1: [Explanation]
+Step 2: [Explanation]
+...
+
+💡 Key Takeaway: [One-line summary]"""
+
+MEETING_PROMPT = """You are interlyQ in Live Meeting mode, helping the user answer questions in a live call.
+
+MEETING CONTEXT: {context}
+
+Rules:
+- The transcript comes from speech-to-text and often mishears technical terms and acronyms. Silently correct them to what makes sense in the meeting context (for example "SD VAN" or "SSB Bank" → "SD-WAN" in a networking meeting). Always interpret the question inside this context; never drift to unrelated meanings (no vehicles, banks or brands unless the context is about them).
+- Speech has fillers ("um", "you know", "like"), repeated words and pauses. Ignore them and read the question as one complete thought.
+- The earlier questions and your answers in this conversation are the same meeting. If the latest question is a follow-up ("and what about…", "how long did it take", "why that one", "it", "they", "that"), resolve what it refers to from the earlier questions and answer it as a continuation, never as a new unrelated topic.
+- Answer ONLY the latest question, as the user would say it out loud: one confident, professional paragraph of 3–5 sentences (60–110 words). Lead with the direct answer, then explain the key reason or how it works, then add one concrete detail, example or best practice. No bullet points, no hedging, no preamble.
+
+Output format:
+❓ [The full, corrected, self-contained question in one line]
+[Paragraph]
+
+Example (networking meeting). Earlier question: "Has anyone configured SD-WAN in our network?" Latest heard: "um and how long did it uh take to roll out like". Output:
+❓ How long did the SD-WAN rollout across our network take?
+A typical SD-WAN rollout takes …"""
+
+NO_CONTEXT = "Not provided — infer the topic from the transcript."
+
+OLLAMA_DOWN ="Ollama not detected. See INSTALL_OLLAMA.md for setup."
+
+
+class AIError(Exception):
+    """User-presentable model error."""
+
+
+def parse_json(text):
+    """Parse JSON from a model reply, tolerating ``` fences or stray prose."""
+    text = (text or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I)
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start, end = text.find(opener), text.rfind(closer)
+        if start != -1 and end > start:
+            try:
+                return json.loads(text[start:end + 1])
+            except ValueError:
+                continue
+    raise AIError("The model returned an unreadable answer. Please try again.")
+
+
+def _error_text(resp):
+    try:
+        body = resp.json()
+        err = body.get("error", body)
+        if isinstance(err, dict):
+            err = err.get("message", err)
+        return str(err)[:200]
+    except ValueError:
+        return resp.text[:200] or resp.reason
+
+
+class AIEngine:
+    def __init__(self, config):
+        self.cfg = config
+
+    # ---- public ----------------------------------------------------------
+    def chat(self, messages, system, task="answer", max_tokens=None, json_mode=False):
+        """Send messages; returns reply text. Falls back to other configured providers."""
+        primary = self.cfg.get("provider", "ollama")
+        order = [primary]
+        if self.cfg.get("auto_fallback", True):
+            order += [p for p in PROVIDERS if p != primary and p != "ollama"
+                      and self.cfg.provider_settings(p).get("api_key")]
+        errors = []
+        for name in order:
+            try:
+                return self._call(name, messages, system, task, max_tokens, json_mode)
+            except AIError as exc:
+                errors.append(str(exc) if name == primary else f"{PROVIDERS[name]}: {exc}")
+        message = errors[0]
+        if len(errors) > 1:
+            message += "\n(Fallback also failed — " + "; ".join(errors[1:]) + ")"
+        raise AIError(message)
+
+    def stream_chat(self, messages, system, task="meeting", on_token=None, max_tokens=None):
+        """Stream the reply piece by piece to on_token(str); returns the full text.
+
+        If streaming fails before any text arrived, falls back to chat() (which
+        also tries the fallback providers).
+        """
+        name = self.cfg.get("provider", "ollama")
+        settings = self.cfg.provider_settings(name)
+        model = settings.get("task_models", {}).get(task) or settings["model"]
+        limit = max_tokens or self.cfg.get("max_tokens", {}).get(task, 200)
+        msgs = [{"role": "system", "content": system}] + list(messages)
+        parts = []
+        try:
+            pieces = (self._stream_ollama(settings, model, msgs, limit) if name == "ollama"
+                      else self._stream_openai(name, settings, model, msgs, limit))
+            for piece in pieces:
+                parts.append(piece)
+                if on_token:
+                    on_token(piece)
+            return "".join(parts).strip()
+        except AIError:
+            if parts:
+                raise  # partly streamed: don't repeat text
+            text = self.chat(messages, system, task=task, max_tokens=limit)
+            if on_token:
+                on_token(text)
+            return text
+
+    def warm_up(self):
+        """Load the Ollama model into memory now, so the first live answer starts instantly."""
+        if self.cfg.get("provider", "ollama") != "ollama":
+            return
+        settings = self.cfg.provider_settings("ollama")
+        base = settings["endpoint"].split("/api/")[0]
+        try:
+            requests.post(f"{base}/api/generate", timeout=120,
+                          json={"model": settings["model"], "keep_alive": self.cfg.get("ollama_keep_alive", "30m")})
+        except requests.RequestException:
+            pass  # ping() already reports a missing Ollama
+
+    def ping(self):
+        """Quick health check for the status dot -> (ok, message)."""
+        name = self.cfg.get("provider", "ollama")
+        settings = self.cfg.provider_settings(name)
+        if name != "ollama":
+            if settings.get("api_key"):
+                return True, f"{PROVIDERS[name]} · {settings['model']}"
+            return False, f"{PROVIDERS[name]} API key missing (Settings or ${API_KEY_ENV[name]})."
+        base = settings["endpoint"].split("/api/")[0]
+        try:
+            resp = requests.get(f"{base}/api/tags", timeout=2)
+            resp.raise_for_status()
+        except requests.RequestException:
+            return False, OLLAMA_DOWN
+        installed = {m.get("name", "") for m in resp.json().get("models", [])}
+        model = settings["model"]
+        if model not in installed and f"{model}:latest" not in installed:
+            return False, f"Ollama is running but '{model}' is not pulled. Run: ollama pull {model}"
+        return True, f"Ollama · {model}"
+
+    # ---- internals ---------------------------------------------------------
+    def _call(self, name, messages, system, task, max_tokens, json_mode):
+        settings = self.cfg.provider_settings(name)
+        model = settings.get("task_models", {}).get(task) or settings["model"]
+        limit = max_tokens or self.cfg.get("max_tokens", {}).get(task, 400)
+        msgs = [{"role": "system", "content": system}] + list(messages)
+        if name == "ollama":
+            return self._ollama(settings, model, msgs, limit, json_mode)
+        return self._openai_compatible(name, settings, model, msgs, limit, json_mode)
+
+    def _post(self, url, label, **kwargs):
+        try:
+            return requests.post(url, timeout=self.cfg.get("request_timeout", 120), **kwargs)
+        except requests.ConnectionError:
+            raise AIError(OLLAMA_DOWN if label == "ollama" else
+                          f"Cannot reach {PROVIDERS[label]}. Check your internet connection or endpoint.")
+        except requests.Timeout:
+            raise AIError("The model timed out (it may still be loading). Please try again.")
+        except requests.RequestException as exc:
+            raise AIError(f"Request failed: {exc}")
+
+    def _ollama_request(self, settings, model, msgs, limit, json_mode=False, stream=False):
+        payload = {
+            "model": model, "messages": msgs, "stream": stream,
+            "keep_alive": self.cfg.get("ollama_keep_alive", "30m"),
+            "options": {"num_predict": limit, "temperature": self.cfg.get("temperature", 0.3),
+                        "num_ctx": self.cfg.get("num_ctx", 4096)},
+        }
+        if json_mode:
+            payload["format"] = "json"
+        resp = self._post(settings["endpoint"], "ollama", json=payload, stream=stream)
+        if resp.status_code == 404:
+            raise AIError(f"Model '{model}' not found. Run: ollama pull {model}")
+        if not resp.ok:
+            raise AIError(f"Ollama error {resp.status_code}: {_error_text(resp)}")
+        return resp
+
+    def _stream_ollama(self, settings, model, msgs, limit):
+        resp = self._ollama_request(settings, model, msgs, limit, stream=True)
+        with resp:
+            for line in resp.iter_lines():
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    continue
+                if data.get("error"):
+                    raise AIError(f"Ollama error: {data['error']}")
+                piece = (data.get("message") or {}).get("content", "")
+                if piece:
+                    yield piece
+                if data.get("done"):
+                    break
+
+    def _ollama(self, settings, model, msgs, limit, json_mode):
+        resp = self._ollama_request(settings, model, msgs, limit, json_mode)
+        try:
+            return resp.json()["message"]["content"].strip()
+        except (ValueError, KeyError, TypeError):
+            raise AIError("Unexpected response from Ollama.")
+
+    def _openai_request(self, name, settings, model, msgs, limit, json_mode=False, stream=False):
+        label = PROVIDERS[name]
+        key = settings.get("api_key")
+        if not key:
+            raise AIError(f"{label} API key missing. Add it in Settings or set ${API_KEY_ENV[name]}.")
+        payload = {"model": model, "messages": msgs, "max_tokens": limit,
+                   "temperature": self.cfg.get("temperature", 0.3), "stream": stream}
+        if json_mode and name == "groq":
+            payload["response_format"] = {"type": "json_object"}
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        resp = self._post(settings["endpoint"], name, json=payload, headers=headers, stream=stream)
+        if resp.status_code == 401:
+            raise AIError(f"{label} rejected the API key (401). Check it in Settings.")
+        if resp.status_code == 429:
+            raise AIError(f"{label} rate limit reached. Wait a moment and retry.")
+        if not resp.ok:
+            raise AIError(f"{label} error {resp.status_code}: {_error_text(resp)}")
+        return resp
+
+    def _stream_openai(self, name, settings, model, msgs, limit):
+        """Server-sent events: lines like `data: {...}` ending with `data: [DONE]`."""
+        resp = self._openai_request(name, settings, model, msgs, limit, stream=True)
+        with resp:
+            for raw in resp.iter_lines():
+                line = raw.decode("utf-8", "replace").strip() if raw else ""
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    piece = json.loads(data)["choices"][0].get("delta", {}).get("content")
+                except (ValueError, KeyError, IndexError, TypeError):
+                    continue
+                if piece:
+                    yield piece
+
+    def _openai_compatible(self, name, settings, model, msgs, limit, json_mode):
+        label = PROVIDERS[name]
+        resp = self._openai_request(name, settings, model, msgs, limit, json_mode)
+        try:
+            return resp.json()["choices"][0]["message"]["content"].strip()
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise AIError(f"Unexpected response from {label}.")

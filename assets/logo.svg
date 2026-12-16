@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>interlyQ</title>
+  <!-- Answer Bubble: a speech bubble whose pointer is the tail of a Q, with a bullet answer cut out -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00FFD1"/>
+      <stop offset="1" stop-color="#00A8FF"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#g)" fill-rule="evenodd" d="M124 24a96 96 0 1 0 56.4 173.7L236 240L205.4 170.9A96 96 0 0 0 124 24z
+    M84 104a16 16 0 1 0 0 32a16 16 0 1 0 0-32z
+    M120 106h52a14 14 0 0 1 0 28h-52a14 14 0 0 1 0-28z"/>
+</svg>

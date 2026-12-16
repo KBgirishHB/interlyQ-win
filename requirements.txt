@@ -1,0 +1,10 @@
+PySide6>=6.6.0
+requests>=2.31.0
+SpeechRecognition>=3.10.0
+sounddevice>=0.4.6
+numpy>=1.24.0
+# Live Meeting hears the PC's speakers / headset (WASAPI loopback), not the mic
+soundcard>=0.4.3
+
+# Optional: system-wide Ctrl+Shift+H hotkey that works while the window is hidden
+# pynput>=1.7.6
