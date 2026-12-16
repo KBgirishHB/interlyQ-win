@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QPlainTextEdit, QPushButton, QSizeGrip, QStackedWidget,
                                QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from core.ai_engine import MEETING_PROMPT, NO_CONTEXT, SYSTEM_PROMPT, TEACH_PROMPT, AIEngine
+from core.ai_engine import MEETING_PROMPT, SYSTEM_PROMPT, TEACH_PROMPT, AIEngine, meeting_brief
 from core.audio_manager import audio_available, resolve_device
 from core.bookmarks import BookmarkManager
 from core.config import ASSETS_DIR, PROVIDERS
@@ -23,6 +23,7 @@ from ui.audio_selector import AudioSelector
 from ui.chat_display import BookmarksView, ChatDisplay
 from ui.flashcard_view import FlashcardView
 from ui.native import float_window, hide_from_capture
+from ui.meeting_setup import MeetingSetupDialog
 from ui.quiz_view import QuizView
 from ui.settings_panel import SettingsPanel
 from ui.styles import build_stylesheet
@@ -148,7 +149,7 @@ class MainWindow(QWidget):
         self.teach_action.toggled.connect(self.set_teach_mode)
         menu.addAction(self.teach_action)
         menu.addAction("🎙 Live Meeting mode (Ctrl+L)", self.toggle_meeting)
-        menu.addAction("🧭 Meeting context…", self.edit_meeting_context)
+        menu.addAction("🧭 Meeting setup…", self.edit_meeting_context)
         self.speakers_action = QAction("🔊 Meeting hears speakers, not my mic", self, checkable=True)
         self.speakers_action.setChecked(self.cfg.get("meeting", {}).get("source", "speakers") == "speakers")
         self.speakers_action.toggled.connect(self.set_meeting_source)
@@ -564,33 +565,33 @@ class MainWindow(QWidget):
                              (" Restart Live Meeting (Ctrl+L twice) to apply." if restart else ""))
 
     def edit_meeting_context(self, starting=False):
-        """Ask what the meeting is about. Keeps answers on-topic and powers auto-correction."""
+        """Live Meeting setup template (topic, key terms, real-life examples, roles, my role).
+        It is the model's memory for the meeting and powers auto-correction."""
         meeting = self.cfg.data.setdefault("meeting", {})
-        dialog = QInputDialog(self)
-        dialog.setWindowTitle("Live Meeting context")
-        dialog.setOption(QInputDialog.InputDialogOption.UsePlainTextEditForTextInput)
-        dialog.setTextValue(meeting.get("context", ""))
-        dialog.setLabelText(
-            "What is this meeting about? Describe it in your own words and list key terms and acronyms.\n"
-            "Words that get misheard: one per line as  TERM = what it was heard as\n\n"
-            "Example:\nNetwork team review of our SD-WAN rollout, MPLS, BGP, Fortinet firewalls.\n"
-            "SD-WAN = SSB Bank, SD VAN")
-        if self.cfg.get("hide_from_screen_share", True):  # keep this box out of screen shares too
+        dialog = MeetingSetupDialog(self, meeting.get("profile", {}), starting=starting)
+        if self.cfg.get("hide_from_screen_share", True):  # keep this window out of screen shares too
             QTimer.singleShot(0, lambda: hide_from_capture(dialog, True))
-        ok = dialog.exec() == QInputDialog.DialogCode.Accepted
-        text = dialog.textValue()
+        ok = dialog.exec() == MeetingSetupDialog.DialogCode.Accepted
+        profile = dialog.values()
         dialog.deleteLater()
         if not ok:
             return False
-        meeting["context"] = text.strip()
+        meeting["profile"] = profile
+        meeting["context"] = profile.get("topic", "")  # older versions read this key
         self.cfg.save()
         self._load_terms()
         if not starting:
-            self.chat.add_system("🧭 Meeting context updated.")
+            self.chat.add_system("🧭 Meeting setup updated.")
         return True
 
+    def _meeting_text(self):
+        """Raw text of all setup tabs (or the old single context) for term detection."""
+        meeting = self.cfg.get("meeting", {})
+        text = "\n".join(v for v in (meeting.get("profile") or {}).values() if v)
+        return text or meeting.get("context", "")
+
     def _load_terms(self):
-        context = self.cfg.get("meeting", {}).get("context", "")
+        context = self._meeting_text()
         self._terms, self._aliases = context_terms(context), context_aliases(context)
         if self._meeting:
             self._meeting.listener.hints = self._terms
@@ -659,8 +660,8 @@ class MainWindow(QWidget):
                          "content": f"Transcript so far:\n{context}\n\nLatest question: {question}"})
         card = self.chat.add_stream(question)
         self._last_q = (question, card, time.monotonic())
-        meeting_context = self.cfg.get("meeting", {}).get("context", "").strip() or NO_CONTEXT
-        system = MEETING_PROMPT.replace("{context}", meeting_context)
+        brief = meeting_brief(m.get("profile"), fallback=m.get("context", ""))
+        system = MEETING_PROMPT.replace("{context}", brief)
         worker = StreamWorker(self.engine, messages, system, task="meeting")
         # ignore tokens already queued from a cancelled stream
         worker.token.connect(lambda piece: None if worker.is_cancelled() else card.append_text(piece))

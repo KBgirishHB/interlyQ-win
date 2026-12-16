@@ -146,11 +146,36 @@ class LiveMeetingTests(unittest.TestCase):
         import json
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "c.json"
-            path.write_text(json.dumps({"max_tokens": {"meeting": 180}, "meeting": {"silence_seconds": 0.8}}))
+            path.write_text(json.dumps({"max_tokens": {"meeting": 180},
+                                        "meeting": {"silence_seconds": 0.8, "context": "SD-WAN review"}}))
             cfg = Config(path)
-            self.assertEqual(cfg.get("max_tokens")["meeting"], 280)
+            self.assertEqual(cfg.get("max_tokens")["meeting"], 350)
             self.assertEqual(cfg.get("meeting")["silence_seconds"], 0.7)
-            self.assertEqual(cfg.get("config_version"), 2)
+            self.assertEqual(cfg.get("meeting")["profile"]["topic"], "SD-WAN review")  # old box -> Topic tab
+            self.assertEqual(cfg.get("meeting")["profile"]["roles"], "")
+            self.assertEqual(cfg.get("config_version"), 3)
+
+    def test_meeting_brief(self):
+        from core.ai_engine import MEETING_PROMPT, NO_CONTEXT, meeting_brief
+        profile = {"topic": "SD-WAN review", "terms": "", "examples": "Acme, Pune: IPsec VPN",
+                   "roles": "Network Engineer: firewalls", "role": ""}
+        brief = meeting_brief(profile)
+        self.assertIn("REAL-LIFE EXAMPLES:\nAcme, Pune: IPsec VPN", brief)
+        self.assertIn("ROLES & RESPONSIBILITIES:\nNetwork Engineer: firewalls", brief)
+        self.assertNotIn("KEY TERMS", brief)            # empty tabs are skipped
+        self.assertNotIn("None given", brief)
+        # no examples and no roles -> the model is told not to claim experience
+        self.assertIn("never claim personal experience", meeting_brief({"topic": "BGP"}))
+        self.assertEqual(meeting_brief({}), NO_CONTEXT)
+        self.assertIn("TOPIC:\nold box", meeting_brief({}, fallback="old box"))
+        self.assertIn("{context}", MEETING_PROMPT)
+
+    def test_numbers_are_not_terms(self):
+        from core.question_extractor import autocorrect, context_terms
+        terms = context_terms("Network Engineer (2023–now), 12 branches, IKEv2")
+        self.assertNotIn("2023", terms)
+        self.assertIn("IKEv2", terms)
+        self.assertEqual(autocorrect("we started in 2024", terms), "we started in 2024")
 
     def test_streaming_ollama_and_openai(self):
         from core.ai_engine import AIEngine

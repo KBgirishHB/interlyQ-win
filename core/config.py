@@ -42,11 +42,13 @@ DEFAULTS = {
                  "model": "llama-3.1-8b-instant", "api_key": "", "task_models": {}},
     },
     # Token budget per task (max output tokens). Small caps = fast + cheap.
-    "max_tokens": {"answer": 400, "teach": 900, "flashcards": 700, "quiz": 900, "meeting": 280},
+    "max_tokens": {"answer": 400, "teach": 900, "flashcards": 700, "quiz": 900, "meeting": 350},
     # Live Meeting mode: continuous listening + streamed answers
     "meeting": {"silence_seconds": 0.7, "max_utterance_seconds": 20,
                 "context_chars": 1200, "auto_answer": True,
-                "context": "",           # meeting topic + key terms, asked when Live Meeting starts
+                "context": "",           # (older single-box context; kept for upgrades)
+                # Live Meeting setup template, shown when Live Meeting starts = the model's memory
+                "profile": {"topic": "", "terms": "", "examples": "", "roles": "", "role": ""},
                 "auto_start": True,    # start listening as soon as the app opens
                 "source": "speakers"}, # "speakers" = what the PC plays (not your mic) | "mic"
     "temperature": 0.3,
@@ -77,7 +79,7 @@ class Config:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.data = self._load()
 
-    CONFIG_VERSION = 2
+    CONFIG_VERSION = 3
 
     def _load(self):
         if self.path.exists():
@@ -97,6 +99,14 @@ class Config:
             if data["max_tokens"].get("meeting", 0) < 280:
                 data["max_tokens"]["meeting"] = 280
             data["meeting"]["silence_seconds"] = min(data["meeting"].get("silence_seconds", 0.7), 0.7)
+        if raw.get("config_version", 1) < 3:
+            # v3: conversational answers with a real-life example need more room;
+            # the old single context box becomes the Topic tab
+            if data["max_tokens"].get("meeting", 0) < 350:
+                data["max_tokens"]["meeting"] = 350
+            profile = data["meeting"].setdefault("profile", {})
+            if not profile.get("topic") and data["meeting"].get("context"):
+                profile["topic"] = data["meeting"]["context"]
         data["config_version"] = self.CONFIG_VERSION
         return data
 

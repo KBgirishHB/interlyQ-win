@@ -153,8 +153,8 @@ def context_terms(context, limit=200):
     terms = []
     for match in _TERM.finditer(context):
         word = match.group(0).strip(".-/")
-        if len(word) < 2 or word.lower() in STOPWORDS:
-            continue
+        if len(word) < 2 or word.lower() in STOPWORDS or not any(c.isalpha() for c in word):
+            continue  # plain numbers ("2023", "12") would wrongly "correct" other numbers
         before = context[:match.start()].rstrip()
         sentence_start = not before or before[-1] in ".:;!?\n—-"
         distinctive = (word.isupper() or "-" in word or any(c.isdigit() for c in word)
