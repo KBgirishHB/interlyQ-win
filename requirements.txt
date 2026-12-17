@@ -5,6 +5,11 @@ sounddevice>=0.4.6
 numpy>=1.24.0
 # Live Meeting hears the PC's speakers / headset (WASAPI loopback), not the mic
 soundcard>=0.4.3
+# Local speech-to-text (Whisper) + Silero VAD: audio never leaves the PC
+faster-whisper>=1.1.0
+
+# Optional: word error rate in bench/run_bench.py
+# jiwer>=3.0
 
 # Optional: system-wide Ctrl+Shift+H hotkey that works while the window is hidden
 # pynput>=1.7.6

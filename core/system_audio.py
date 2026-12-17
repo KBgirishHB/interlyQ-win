@@ -4,10 +4,14 @@ Uses Windows WASAPI loopback via the `soundcard` package: it records the sound s
 the current default output device, so Bluetooth headsets work the same as speakers,
 and your own voice (mic) is never picked up. No drivers or permissions needed.
 """
+import logging
 import sys
 import threading
 import time
 from collections import deque
+
+log = logging.getLogger("interlyq.audio")
+DEVICE_CHECK_SECONDS = 2.0
 
 try:
     import numpy as np
@@ -46,6 +50,7 @@ class SystemAudioStream:
         self._thread = None
         self._error = None
         self.device_name = ""
+        self.on_device = None  # callback(name) when the listening device changes
 
     # --- audio in (called from the loopback thread) ---
     def push(self, samples):
@@ -114,22 +119,41 @@ class SystemAudioStream:
             ctypes.windll.ole32.CoInitializeEx(None, 0)  # COM for WASAPI in this thread
         except Exception:
             pass
-        try:
-            import soundcard as sc
-            speaker = sc.default_speaker()
-            self.device_name = speaker.name
-            loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
-            with loopback.recorder(samplerate=CAPTURE_RATE, channels=1, blocksize=CHUNK) as rec:
-                ready.set()
-                while not self._stop.is_set():
-                    data = rec.record(numframes=CHUNK)
-                    if data is not None and len(data):
-                        samples = data.mean(axis=1) if data.ndim > 1 else data
-                        self.push(samples.astype(np.float32))
-        except Exception as exc:
-            self._error = (f"Could not listen to the speakers ({exc}). Check that a playback device "
-                           "is set in Windows Sound settings.")
-            ready.set()
+        # Follows the Windows default playback device: plugging in a headset (or switching it in
+        # Sound settings) restarts loopback on the new device by itself. A device that vanishes
+        # mid-meeting is retried instead of ending the meeting (watchdog).
+        import soundcard as sc
+        started = False
+        while not self._stop.is_set():
+            try:
+                speaker = sc.default_speaker()
+                name = speaker.name
+                loopback = sc.get_microphone(id=str(name), include_loopback=True)
+                with loopback.recorder(samplerate=CAPTURE_RATE, channels=1, blocksize=CHUNK) as rec:
+                    if name != self.device_name:
+                        self.device_name = name
+                        if self.on_device:
+                            self.on_device(name)
+                    started = True
+                    ready.set()
+                    next_check = time.monotonic() + DEVICE_CHECK_SECONDS
+                    while not self._stop.is_set():
+                        data = rec.record(numframes=CHUNK)
+                        if data is not None and len(data):
+                            samples = data.mean(axis=1) if data.ndim > 1 else data
+                            self.push(samples.astype(np.float32))
+                        if time.monotonic() >= next_check:
+                            next_check = time.monotonic() + DEVICE_CHECK_SECONDS
+                            if sc.default_speaker().name != name:
+                                break  # default device changed -> reopen on the new one
+            except Exception as exc:
+                if not started:
+                    self._error = (f"Could not listen to the speakers ({exc}). Check that a playback "
+                                   "device is set in Windows Sound settings.")
+                    ready.set()
+                    return
+                log.warning("speaker capture restarted after: %s", exc)
+                self._stop.wait(1.0)
 
     def stop(self):
         self._stop.set()

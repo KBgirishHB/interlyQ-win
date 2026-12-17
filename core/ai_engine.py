@@ -52,7 +52,7 @@ Rules:
 - Speech has fillers ("um", "you know", "like"), repeated words and pauses. Ignore them and read the question as one complete thought.
 - The earlier questions and your answers in this conversation are the same meeting. If the latest question is a follow-up ("and what about…", "how long did it take", "why that one", "it", "they"), resolve what it refers to from the earlier questions and answer it as a continuation.
 - Sound like a person talking, not a definition. Start with a short natural opener and vary it ("Let me explain it the simple way.", "Sure, in simple terms…", "Good question. So…"). Then explain how it works in plain words. Then bring in a real-life example.
-- Real-life example: use the best-matching entry from REAL-LIFE EXAMPLES or ROLES & RESPONSIBILITIES, with its company and location ("Recently at <company> in <location>, we…"). Use ONLY facts written in the brief; never invent company names, locations, numbers, dates or projects. If nothing in the brief fits, give a general example ("Say a company has a head office and a few branches…") without claiming you did it.
+- Real-life example: use the best-matching entry from REAL-LIFE EXAMPLES (in the brief, or sent with the latest question) or ROLES & RESPONSIBILITIES, with its company and location ("Recently at <company> in <location>, we…"). Use ONLY facts written in the brief; never invent company names, locations, numbers, dates or projects. If nothing in the brief fits, give a general example ("Say a company has a head office and a few branches…") without claiming you did it.
 - Questions about the user's own work ("what do you do", "how do you handle…", "what was your role") are answered from ROLES & RESPONSIBILITIES and MY ROLE, in the first person.
 - Answer ONLY the latest question: 4–6 sentences (90–150 words), one or two short paragraphs. No bullet points, no headings, no hedging.
 
@@ -84,6 +84,28 @@ def meeting_brief(profile, fallback=""):
     if not (profile.get("examples") or "").strip() and not (profile.get("roles") or "").strip():
         parts.append("REAL-LIFE EXAMPLES:\nNone given. Use general examples only; never claim personal experience.")
     return "\n\n".join(parts)
+
+
+# Stable part first: it is the same for the whole meeting, so Ollama keeps it cached and
+# only reads the new question each time. Real-life examples are picked per question instead.
+STABLE_SECTIONS = [("topic", "TOPIC"), ("roles", "ROLES & RESPONSIBILITIES"), ("role", "MY ROLE"),
+                   ("terms", "KEY TERMS")]
+
+
+def meeting_brief_stable(profile, fallback=""):
+    profile = profile or {}
+    parts = [f"{heading}:\n{profile[key].strip()}" for key, heading in STABLE_SECTIONS
+             if (profile.get(key) or "").strip()]
+    if not parts and fallback.strip():
+        parts = [f"TOPIC:\n{fallback.strip()}"]
+    has_examples = bool((profile.get("examples") or "").strip())
+    if not parts and not has_examples:
+        return NO_CONTEXT
+    parts.append("REAL-LIFE EXAMPLES:\nThe best-matching ones are sent with each question." if has_examples
+                 else "REAL-LIFE EXAMPLES:\nNone given. Use general examples only; never claim personal "
+                      "experience beyond ROLES & RESPONSIBILITIES.")
+    return "\n\n".join(parts)
+
 
 OLLAMA_DOWN ="Ollama not detected. See INSTALL_OLLAMA.md for setup."
 
@@ -172,15 +194,27 @@ class AIEngine:
                 on_token(text)
             return text
 
-    def warm_up(self):
-        """Load the Ollama model into memory now, so the first live answer starts instantly."""
+    def warm_up(self, system=None):
+        """Load the Ollama model into memory now, so the first live answer starts instantly.
+
+        With `system`, the prompt is also processed once (1 token generated): Ollama keeps it
+        cached, so each live question only costs the new text after it."""
         if self.cfg.get("provider", "ollama") != "ollama":
             return
         settings = self.cfg.provider_settings("ollama")
         base = settings["endpoint"].split("/api/")[0]
+        keep = self.cfg.get("ollama_keep_alive", "30m")
         try:
+            if system:
+                requests.post(f"{base}/api/chat", timeout=300, json={
+                    "model": settings.get("task_models", {}).get("meeting") or settings["model"],
+                    "stream": False, "keep_alive": keep,
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": "ready?"}],
+                    "options": {"num_predict": 1, "num_ctx": self.cfg.get("num_ctx", 4096),
+                                "temperature": self.cfg.get("temperature", 0.3)}})
+                return
             requests.post(f"{base}/api/generate", timeout=120,
-                          json={"model": settings["model"], "keep_alive": self.cfg.get("ollama_keep_alive", "30m")})
+                          json={"model": settings["model"], "keep_alive": keep})
         except requests.RequestException:
             pass  # ping() already reports a missing Ollama
 

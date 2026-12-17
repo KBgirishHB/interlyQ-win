@@ -10,8 +10,11 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QPlainTextEdit, QPushButton, QSizeGrip, QStackedWidget,
                                QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from core.ai_engine import MEETING_PROMPT, SYSTEM_PROMPT, TEACH_PROMPT, AIEngine, meeting_brief
+from core import stt
+from core.ai_engine import (MEETING_PROMPT, SYSTEM_PROMPT, TEACH_PROMPT, AIEngine, meeting_brief,  # noqa: F401
+                            meeting_brief_stable)
 from core.audio_manager import audio_available, resolve_device
+from core.examples_index import ExampleIndex
 from core.bookmarks import BookmarkManager
 from core.config import ASSETS_DIR, PROVIDERS
 from core.instructor import Instructor
@@ -84,6 +87,7 @@ class MainWindow(QWidget):
         self._pending = []              # fragments of a question still being spoken
         self._last_q = None             # (question, card, time) of the latest live question
         self._terms, self._aliases = [], {}
+        self._examples = ExampleIndex("")
         self._settle = QTimer(self)
         self._settle.setSingleShot(True)
         self._settle.timeout.connect(self._flush_question)
@@ -150,6 +154,7 @@ class MainWindow(QWidget):
         menu.addAction(self.teach_action)
         menu.addAction("🎙 Live Meeting mode (Ctrl+L)", self.toggle_meeting)
         menu.addAction("🧭 Meeting setup…", self.edit_meeting_context)
+        menu.addAction("✅ Setup check…", self.open_setup_check)
         self.speakers_action = QAction("🔊 Meeting hears speakers, not my mic", self, checkable=True)
         self.speakers_action.setChecked(self.cfg.get("meeting", {}).get("source", "speakers") == "speakers")
         self.speakers_action.toggled.connect(self.set_meeting_source)
@@ -530,8 +535,13 @@ class MainWindow(QWidget):
             self._voice.stop()
         if not self.edit_meeting_context(starting=True):
             return  # user cancelled the context box
-        self._run(self.engine.warm_up, on_done=lambda _: None, on_fail=lambda _: None)  # load model now
         m = self.cfg.get("meeting", {})
+        # load the model and pre-process the meeting's fixed system prompt now, so the first
+        # answer only has to read the new question (Ollama reuses the cached prefix)
+        self._run(self.engine.warm_up, self._meeting_system(), on_done=lambda _: None, on_fail=lambda _: None)
+        stt.configure(self.cfg.get("stt"))
+        self.chat.add_system("📝 Speech-to-text: " + ("local Whisper (" + stt.SETTINGS["whisper_model"] +
+                             ", audio stays on this PC)" if stt.engine() == "whisper" else "Google (online)"))
         name = self.cfg.get("audio_device_name") or "System default"
         device = resolve_device(self.cfg.get("audio_device"), self.cfg.get("audio_device_name"))
         source = m.get("source", "speakers")
@@ -544,6 +554,7 @@ class MainWindow(QWidget):
         self._meeting.heard.connect(self._meeting_heard)
         self._meeting.level.connect(self.audio.set_level)
         self._meeting.error.connect(lambda e: self.chat.add_system("🎙 " + e, error=True))
+        self._meeting.device.connect(lambda d: self.chat.add_system("🔊 Now listening: " + d))
         self._meeting.finished.connect(self._meeting_finished)
         self._heard.clear()
         self._qa.clear()
@@ -563,6 +574,11 @@ class MainWindow(QWidget):
                              ("the PC's speakers / headphones only (not your mic)." if speakers
                               else "the microphone selected in 🎤 ▼.") +
                              (" Restart Live Meeting (Ctrl+L twice) to apply." if restart else ""))
+
+    def open_setup_check(self):
+        from ui.setup_check import run_setup_check
+        run_setup_check(self.cfg, self, force=True)
+        self.check_backend()
 
     def edit_meeting_context(self, starting=False):
         """Live Meeting setup template (topic, key terms, real-life examples, roles, my role).
@@ -593,8 +609,14 @@ class MainWindow(QWidget):
     def _load_terms(self):
         context = self._meeting_text()
         self._terms, self._aliases = context_terms(context), context_aliases(context)
+        self._examples = ExampleIndex((self.cfg.get("meeting", {}).get("profile") or {}).get("examples", ""))
         if self._meeting:
             self._meeting.listener.hints = self._terms
+
+    def _meeting_system(self):
+        """System prompt that stays the same for the whole meeting (Ollama caches it)."""
+        m = self.cfg.get("meeting", {})
+        return MEETING_PROMPT.replace("{context}", meeting_brief_stable(m.get("profile"), m.get("context", "")))
 
     # How a spoken question becomes one answer:
     #  1. fragments split by a pause are collected until the speaker stops (settle timer);
@@ -656,12 +678,16 @@ class MainWindow(QWidget):
         messages = []
         for q, a in self._qa:  # earlier questions of this meeting, so follow-ups make sense
             messages += [{"role": "user", "content": q}, {"role": "assistant", "content": a[:600]}]
+        # stable system prompt first (cached by Ollama) -> earlier Q&A -> the new part:
+        # top-2 matching real-life examples + transcript + latest question
+        examples = self._examples.search(question, int(m.get("examples_per_question", 2)))
+        picked = ("REAL-LIFE EXAMPLES (best matches for this question):\n" + "\n".join(examples) + "\n\n"
+                  if examples else "")
         messages.append({"role": "user",
-                         "content": f"Transcript so far:\n{context}\n\nLatest question: {question}"})
+                         "content": f"{picked}Transcript so far:\n{context}\n\nLatest question: {question}"})
         card = self.chat.add_stream(question)
         self._last_q = (question, card, time.monotonic())
-        brief = meeting_brief(m.get("profile"), fallback=m.get("context", ""))
-        system = MEETING_PROMPT.replace("{context}", brief)
+        system = self._meeting_system()
         worker = StreamWorker(self.engine, messages, system, task="meeting")
         # ignore tokens already queued from a cancelled stream
         worker.token.connect(lambda piece: None if worker.is_cancelled() else card.append_text(piece))

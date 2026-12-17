@@ -6,7 +6,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core import stt  # noqa: E402
 from core.ai_engine import AIError, parse_json  # noqa: E402
+
+# The tests feed synthetic tones as "speech": use the plain energy gate (Silero rightly says a
+# tone isn't speech) and never load a Whisper model here.
+stt.SETTINGS.update({"vad": "energy", "engine": "google"})
 from core.bookmarks import BookmarkManager  # noqa: E402
 from core.config import Config  # noqa: E402
 from core.instructor import Instructor  # noqa: E402
@@ -150,10 +155,86 @@ class LiveMeetingTests(unittest.TestCase):
                                         "meeting": {"silence_seconds": 0.8, "context": "SD-WAN review"}}))
             cfg = Config(path)
             self.assertEqual(cfg.get("max_tokens")["meeting"], 350)
-            self.assertEqual(cfg.get("meeting")["silence_seconds"], 0.7)
+            self.assertEqual(cfg.get("meeting")["silence_seconds"], 0.5)  # v4: VAD -> shorter pause
             self.assertEqual(cfg.get("meeting")["profile"]["topic"], "SD-WAN review")  # old box -> Topic tab
             self.assertEqual(cfg.get("meeting")["profile"]["roles"], "")
-            self.assertEqual(cfg.get("config_version"), 3)
+            self.assertEqual(cfg.get("config_version"), 4)
+            self.assertIn("127.0.0.1", cfg.get("providers")["ollama"]["endpoint"])
+            self.assertEqual(cfg.get("stt")["engine"], "auto")
+
+    def test_examples_pick_top_two(self):
+        from core.examples_index import ExampleIndex
+        idx = ExampleIndex("Acme, Pune: site-to-site VPN on FortiGate with IPsec\n"
+                           "Acme, Chennai: SD-WAN on 12 branches replaced MPLS\n"
+                           "Acme, Delhi: Wi-Fi survey for the new office\n"
+                           "Acme, Mumbai: BGP peering with two ISPs")
+        top = idx.search("how does SD-WAN compare with MPLS", 2)
+        self.assertEqual(top, ["Acme, Chennai: SD-WAN on 12 branches replaced MPLS"])  # only real matches
+        self.assertEqual(len(idx.search("vpn or bgp", 2)), 2)
+        self.assertIn("VPN", idx.search("explain an ipsec vpn tunnel", 1)[0])
+        self.assertEqual(ExampleIndex("").search("anything"), [])
+
+    def test_stable_brief_keeps_examples_out(self):
+        from core.ai_engine import meeting_brief_stable
+        brief = meeting_brief_stable({"topic": "SD-WAN review", "examples": "Acme, Pune: VPN",
+                                      "roles": "Network Engineer", "role": "", "terms": "SD-WAN"})
+        self.assertLess(brief.index("TOPIC"), brief.index("ROLES"))
+        self.assertNotIn("Acme", brief)                      # examples go with each question
+        self.assertIn("sent with each question", brief)
+
+    def test_stt_falls_back_to_google(self):
+        from core import stt
+        old = dict(stt.SETTINGS)
+        try:
+            stt.configure({"engine": "google"})
+            self.assertEqual(stt.engine(), "google")
+            stt.configure({"engine": "auto"})
+            self.assertEqual(stt.engine(), "whisper" if stt.whisper_installed() else "google")
+        finally:
+            stt.SETTINGS.clear()
+            stt.SETTINGS.update(old)
+
+    def test_speaker_capture_follows_device_and_survives_errors(self):
+        import types
+        from core import system_audio
+        names = iter(["Speakers", "Speakers", "Jabra", "Jabra"] + ["Jabra"] * 200)
+        state = {"opens": 0}
+
+        class Rec:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def record(self, numframes):
+                import numpy as np
+                return np.zeros((numframes, 1), dtype=np.float32)
+
+        def get_microphone(id, include_loopback):
+            state["opens"] += 1
+            if state["opens"] == 2:
+                raise RuntimeError("device vanished")       # watchdog retries
+            return types.SimpleNamespace(recorder=lambda **k: Rec())
+
+        fake = types.SimpleNamespace(default_speaker=lambda: types.SimpleNamespace(name=next(names)),
+                                     get_microphone=get_microphone)
+        sys.modules["soundcard"] = fake
+        old_check = system_audio.DEVICE_CHECK_SECONDS
+        system_audio.DEVICE_CHECK_SECONDS = 0.0
+        seen = []
+        try:
+            s = system_audio.SystemAudioStream()
+            s.on_device = seen.append
+            system_audio.system_audio_supported = lambda: True
+            s.start()
+            import time as _t
+            end = _t.time() + 5
+            while "Jabra" not in seen and _t.time() < end:
+                _t.sleep(0.05)
+            s.stop()
+        finally:
+            system_audio.DEVICE_CHECK_SECONDS = old_check
+            sys.modules.pop("soundcard", None)
+            import importlib
+            importlib.reload(system_audio)
+        self.assertEqual(seen[:2], ["Speakers", "Jabra"])
 
     def test_meeting_brief(self):
         from core.ai_engine import MEETING_PROMPT, NO_CONTEXT, meeting_brief

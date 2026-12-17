@@ -3,6 +3,7 @@
 Daemon Python threads + Qt signals: results are delivered on the GUI thread
 (queued connection), and quitting never hangs on a slow HTTP request.
 """
+import logging
 import threading
 
 from PySide6.QtCore import QObject, Signal
@@ -82,6 +83,7 @@ class MeetingWorker(QObject):
     heard = Signal(str)
     level = Signal(float)
     error = Signal(str)
+    device = Signal(str)   # listening device changed (headset plugged in…)
     finished = Signal()
 
     def __init__(self, device=None, silence_seconds=0.8, max_utterance=20, language="en-US",
@@ -103,8 +105,10 @@ class MeetingWorker(QObject):
 
     def _run(self):
         try:
-            self.listener.run(self._stop, self.heard.emit, self.level.emit, self.error.emit)
+            self.listener.run(self._stop, self.heard.emit, self.level.emit, self.error.emit,
+                              self.device.emit)
         except Exception as exc:
+            logging.getLogger("interlyq").exception("meeting stopped")
             self.error.emit(str(exc))
         finally:
             self.finished.emit()

@@ -31,7 +31,10 @@ Created by **Girish HB** · Mac users: use the **interlyQ** macOS edition.
 - 🗣 **Answers you can say out loud.** Natural and conversational ("Let me explain it the simple way…"), with a real-life example from your own projects.
 - 🔗 **Understands follow-ups.** "And how long did it take?" is answered as part of the earlier question. A question broken up by a pause is joined back together.
 - ⚡ **Streaming answers.** One confident paragraph of 3–5 sentences, starting with the direct answer. A new question interrupts the old answer straight away (⏭).
-- 🙈 **Hidden from screen share.** You see the window; Teams, Zoom, Meet and screen recordings don't.
+- 📝 **Speech-to-text on your PC.** Local Whisper with your key terms as hints, and Silero VAD to ignore music and clicks. No audio leaves the PC.
+- 🎧 **Follows your headset.** Plug in or switch the playback device and it keeps listening on the new one.
+- ✅ **Setup check.** On start, each requirement is checked one by one with the fix to copy.
+- 🙈 **Optional hide from screen share** (off by default). You see the window; Teams, Zoom, Meet and screen recordings don't.
 - 📌 **Always on top,** including over full-screen meetings. Lives in the taskbar tray.
 - 📖 **Teach Me, 🃏 flashcards, ❓ quizzes, ⭐ bookmarks.** Turn a meeting into study notes afterwards.
 - 🔀 **Three AI providers.** Ollama (local, default), Groq or NVIDIA NIM, with automatic fallback.
@@ -42,8 +45,8 @@ Created by **Girish HB** · Mac users: use the **interlyQ** macOS edition.
 |---|---|
 | PC | **Windows 10 (version 2004 or newer) or Windows 11**, 64-bit |
 | Memory | 16 GB RAM recommended for `qwen2.5:7b`; 8 GB works with `qwen2.5:3b`. An NVIDIA or AMD GPU makes it faster |
-| Disk | About 6 GB (Python packages about 1 GB, model about 4.7 GB) |
-| Internet | Needed for speech-to-text (Google's free recognizer) and for the first install |
+| Disk | About 6 GB (Python packages about 1 GB, qwen2.5:7b about 4.7 GB, Whisper small.en about 250 MB) |
+| Internet | Only for the install and the one-time model downloads. Meetings run offline with local Whisper |
 | Tools | Python 3.10+ and Ollama. Install steps are below. **VS Code is not needed.** |
 
 ---
@@ -108,7 +111,7 @@ More detail: [INSTALL_OLLAMA.md](INSTALL_OLLAMA.md).
 **Option B: git.**
 
 ```powershell
-cd $HOME; git clone https://github.com/InterlyQ/interlyQ-win.git
+cd $HOME; git clone https://github.com/KBgirishHB/interlyQ-win.git
 ```
 
 If you extracted without unblocking first, fix it in the folder:
@@ -137,10 +140,14 @@ Listening to the speakers needs **no permission** on Windows.
 ### Step 6: First meeting
 
 1. **Join the call first**, then start interlyQ (or restart Live Meeting with Ctrl+L twice). interlyQ listens to the playback device that is the Windows default **when Live Meeting starts**.
-2. Look for the interlyQ window and its **tray icon** (click **^** in the taskbar if it's hidden). The green **●** means the model is reachable.
-3. Live Meeting starts by itself and opens the **Live Meeting setup** template. Fill in the tabs (grey example text shows what to write), then click **Start Live Meeting**. See [Live Meeting setup template](#live-meeting-setup-template).
-4. **🔴 LIVE** shows in the top bar. Each sentence it hears appears as 🗣, and questions are answered as they stream in.
-5. Quick test: play a YouTube video where someone asks a question. It should be answered. When you speak yourself, nothing should appear.
+2. The **Setup check** window opens first and checks each requirement one by one: Python, Python packages, Ollama, the qwen2.5:7b model, speaker capture, local speech-to-text (optional) and the Google speech service (optional, only without local Whisper).
+   - ❌ shows what is missing, with the command to **Copy** into PowerShell and an **Open download page** button.
+   - After fixing a step, press **Check** on it. It turns into a green ✅ and its title is struck through.
+   - When every required step is ✅, **Start interlyQ** is enabled. Next time the window appears only if something is missing. Open it any time from **🎓 → ✅ Setup check…**.
+3. Look for the interlyQ window and its **tray icon** (click **^** in the taskbar if it's hidden). The green **●** means the model is reachable.
+4. Live Meeting starts by itself and opens the **Live Meeting setup** template. Fill in the tabs (grey example text shows what to write), then click **Start Live Meeting**. See [Live Meeting setup template](#live-meeting-setup-template).
+5. **🔴 LIVE** shows in the top bar. Each sentence it hears appears as 🗣, and questions are answered as they stream in.
+6. Quick test: play a YouTube video where someone asks a question. It should be answered. When you speak yourself, nothing should appear.
 
 **Tip for Indian English:** close interlyQ, open `config.json` in the folder with Notepad and change `"speech_language": "en-US"` to `"en-IN"`.
 
@@ -150,17 +157,56 @@ Listening to the speakers needs **no permission** on Windows.
 
 | Step | What happens |
 |---|---|
-| 1 | The PC's speaker sound (WASAPI loopback) is split into sentences at each 0.7 s pause |
-| 2 | Each sentence is transcribed. Of Google's possible readings, it keeps the one that contains your meeting terms, then fixes misheard terms by spelling and by sound |
-| 3 | Questions are spotted from their opening words (*what, how, did, can you, tell me, and what about…*) |
-| 4 | Parts of one question split by a pause are joined. If a sentence ends mid-way ("…into the"), it waits longer for the rest |
-| 5 | The answer streams as `❓ full corrected question` followed by a confident paragraph |
-| 6 | Follow-ups use the last 4 questions and answers as context. A new question interrupts the current answer (⏭) |
+| 1 | The sound of the PC's **default playback device** (WASAPI loopback) is captured. If you plug in a headset or switch devices, it follows by itself and shows **🔊 Now listening: …** |
+| 2 | **Silero VAD** separates speech from music, keyboard clicks and notification sounds. A sentence ends after a 0.5 s pause |
+| 3 | Each sentence is transcribed **on this PC** by Whisper (faster-whisper), with your **Key terms** as hints. Misheard terms are then fixed by spelling, by sound and by your `TERM = heard as` lines |
+| 4 | Questions are spotted from Whisper's **?** and from their opening words (*what, how, did, can you, tell me, and what about…*) |
+| 5 | Parts of one question are joined. A finished sentence is answered after 0.5 s; one that ends mid-way ("…into the") waits up to 1.6 s for the rest |
+| 6 | The answer streams as `❓ full corrected question` followed by a spoken paragraph. Only the **2 real-life examples that best match** the question are sent with it |
+| 7 | Follow-ups use the last 4 questions and answers as context. A new question interrupts the current answer (⏭); if the speaker keeps talking, the answer restarts with the full question |
+
+**Speed.** The fixed part of the prompt (rules, Topic, Roles, My role, Key terms) is processed once when Live Meeting starts, and Ollama keeps it cached. Each question then only costs the new text. The audio pipeline runs in separate threads (capture → speech-to-text → question detection → model). A watchdog restarts capture or speech-to-text if either stops.
 
 - **On or off:** 🎙 in the top bar, or **Ctrl+L**. Change the template any time: **🎓 → 🧭 Meeting setup…**
 - **In-room meetings (mic instead of speakers):** untick **🎓 → 🔊 Meeting hears speakers, not my mic**, then pick the mic in **🎤 ▼**.
 - **Don't start on launch:** set `"auto_start": false` under `meeting` in `config.json`.
 - **Afterwards:** **🎓 → Quiz Me** or **Generate Flashcards** turns the meeting into study material.
+
+### Speech-to-text settings (`config.json` → `"stt"`)
+
+| Setting | Default | Options |
+|---|---|---|
+| `engine` | `auto` (local Whisper when installed, else Google) | `whisper`, `google` |
+| `whisper_model` | `small.en` | `distil-small.en` (faster, similar accuracy), `base.en` (slow PC, or when the model also runs on the CPU) |
+| `beam_size` | `1` (fastest) | `5` (a little more accurate, slower) |
+| `vad` | `silero` | `energy` (old volume threshold) |
+
+The Whisper model (about 250 MB for `small.en`) downloads once, on the first Live Meeting. After that, no internet is needed for speech.
+
+### Choosing a faster model
+
+`qwen2.5:7b` on the CPU is slow. Compare it with a smaller model on your own PC using the benchmark below before you switch. Candidates:
+- **Qwen3 4B Instruct 2507**: answers directly, without a thinking step. Find the exact tag on [ollama.com/library/qwen3](https://ollama.com/library/qwen3), then run `ollama pull <tag>`.
+- **qwen3.5:4b** with thinking turned off.
+- `qwen2.5:3b` as a safe fallback.
+
+To switch, put the tag in **⚙ Settings → Model**.
+
+### Benchmark mode
+
+Measures, on recorded audio (no loopback, so every run is the same):
+- time from end of speech to the first word on the overlay
+- speech-to-text error rate
+- question detection accuracy
+- time to the full answer
+
+1. Put `name.wav` files (16-bit PCM) in `bench\clips`. Optionally add `name.txt` with the exact words. A clip is a question when its `.txt` ends with `?` or its name starts with `q_`.
+2. Run it in the interlyQ-win folder (`pip install jiwer` adds the error rate):
+   ```powershell
+   venv\Scripts\python.exe bench\run_bench.py --wav-dir bench\clips
+   venv\Scripts\python.exe bench\run_bench.py --wav-dir bench\clips --model qwen2.5:3b --whisper-model base.en
+   ```
+3. Each run saves a JSON file in `bench\results\`. Compare them and choose your defaults from the numbers.
 
 ## Live Meeting setup template
 
@@ -185,7 +231,11 @@ This window opens every time Live Meeting starts (🎙 button, shortcut, or on l
 
 ## Screen sharing
 
-**🙈 Hide from screen share** is on by default (Windows 10 version 2004+). The window stays on top for you but is left out of screen shares and recordings. On older Windows versions, a black box appears in the share instead. Turn it off or on with **Ctrl+Shift+S** or **🎓 → 🙈 Hide from screen share**. Check once with a second device.
+> **Tell people you use an AI assistant**, and follow your company's AI policy. Hiding an assistant during interviews or calls can break those rules.
+
+**🙈 Hide from screen share** is **off** by default. When you switch it on (Windows 10 version 2004+), the window stays on top for you but is left out of screen shares and recordings. On older Windows versions, a black box appears in the share instead. Turn it on or off with **Ctrl+Shift+S** or **🎓 → 🙈 Hide from screen share**. Check once with a second device.
+
+If you upgraded from an earlier version, your saved setting is kept.
 
 ## Instructor tools
 
@@ -241,10 +291,14 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 | "Python 3.10+ is required" | `winget install -e --id Python.Python.3.12`, then open a new window |
 | `python` opens the Microsoft Store | Settings → Apps → Advanced app settings → App execution aliases → switch off python.exe / python3.exe |
 | `pip install` fails building a package | Use Python 3.12 (wheels for every package exist). Delete `venv` and run `run.bat` again |
-| "Ollama not detected" / red ● | Start **Ollama** from the Start menu. Check with `curl.exe http://localhost:11434` |
+| "Ollama not detected" / red ● | Start **Ollama** from the Start menu. Check with `curl.exe http://127.0.0.1:11434` |
 | "Model 'x' not found" | `ollama pull qwen2.5:7b`. The name in ⚙ Settings must match `ollama list` |
-| Nothing is heard from the call | The call must play on the **Windows default** playback device (Settings → System → Sound → Output). In Teams/Zoom, set the speaker to that same device, then restart Live Meeting (Ctrl+L twice) |
-| Stopped hearing after I joined the call or plugged in a headset | Windows switched the default device (Bluetooth "Hands-Free" mode). Restart Live Meeting with Ctrl+L twice |
+| Nothing is heard from the call | The call must play on the **Windows default** playback device (Settings → System → Sound → Output). In Teams/Zoom, set the speaker to "Same as system". interlyQ follows default-device changes by itself (**🔊 Now listening: …**) |
+| Stopped hearing after I plugged in a headset | It should switch within 2 seconds and show **🔊 Now listening**. If not, check `logs\interlyq.log`, then restart Live Meeting with Ctrl+L twice |
+| First Live Meeting takes a minute to start | The Whisper model (~250 MB) is downloading once. Later starts take a few seconds |
+| "Local speech-to-text could not load" | The model download was blocked (proxy). interlyQ falls back to Google. Retry on another network, or set `"stt": {"engine": "google"}` |
+| Speech-to-text is slow | Set `"whisper_model": "base.en"` (or `distil-small.en`) under `stt` in `config.json` |
+| Music or a chime starts a "sentence" | Keep `"vad": "silero"` under `stt` (the default) |
 | It answers my own voice | Tick **🎓 → 🔊 Meeting hears speakers, not my mic**. Also check that **Listen to this device** is off for your mic (Sound settings → More sound settings → Recording → mic → Properties → Listen) |
 | "Could not listen to the speakers" | Make sure a playback device is enabled in Sound settings, then restart Live Meeting |
 | Technical words still misheard | Add them to the **Key terms** tab, plus a `TERM = heard as` line; use `"speech_language": "en-IN"` if it fits your accent |
@@ -253,7 +307,8 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 | The example doesn't match the question | Add more examples, one per line, each naming the technology used |
 | First answer is slow | The model is loading into memory. interlyQ preloads it when Live Meeting starts and keeps it loaded for 30 minutes |
 | Answers are slow on a laptop | Plug in the charger, or use `qwen2.5:3b` |
-| "Speech service unavailable" | Speech-to-text needs internet (a company proxy can block it) |
+| "Speech service unavailable" | Only with Google speech-to-text: it needs internet (a company proxy can block it). Install local Whisper (Setup check) to avoid it |
+| Anything else went wrong | Open `logs\interlyq.log` in the interlyQ-win folder: errors are written there (3 files of 1 MB, rotated) |
 | The window shows in screen share | Press Ctrl+Shift+S to switch hiding on. Needs Windows 10 version 2004 or newer |
 | The window is behind a full-screen app | Press Ctrl+Shift+P twice (unpin, then pin). Exclusive full-screen games always cover it |
 | Window is off-screen | Close interlyQ, then delete the `window` block in `config.json` |
@@ -261,9 +316,9 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 
 ## Privacy
 
-- **Local by default.** With Ollama, questions and answers never leave your PC.
-- **Speech-to-text** uses Google's free recognizer, so short audio clips of the meeting are sent to Google.
-- **Your data stays out of git.** `config.json` (API keys), `interlyq_memory.db` and `data/*.json` are in `.gitignore`.
+- **Local by default.** With Ollama and local Whisper, meeting audio, questions and answers never leave your PC. Internet is only needed to install and for the one-time model downloads.
+- **Google speech-to-text** is used only if you choose it (`"engine": "google"`) or local Whisper isn't installed. Then short audio clips are sent to Google.
+- **Your data stays out of git.** `config.json` (API keys), `interlyq_memory.db`, `data/*.json`, `logs/` and `bench/clips`/`bench/results` are in `.gitignore`.
 - **Be fair.** Tell people when you use an assistant in meetings, and follow your company's AI policy.
 
 ## Project layout
@@ -272,9 +327,12 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 interlyQ-win/
 ├── run.bat                 # double-click launcher (venv, packages, Ollama)
 ├── main.py                 # app entry point
-├── core/                   # ai_engine, audio_manager, system_audio (WASAPI speaker capture),
-│                           # question_extractor (detection + auto-correct), instructor, memory, config
-├── ui/                     # glass window, native.py (topmost + share-hide), chat, settings, quiz, flashcards
+├── core/                   # ai_engine, audio_manager, system_audio (WASAPI capture, follows device changes),
+│                           # stt (local Whisper + Silero VAD), examples_index (FTS5 example picker),
+│                           # requirements_check, question_extractor, instructor, memory, config
+├── ui/                     # glass window, native.py (topmost + share-hide), setup_check, chat, settings…
+├── bench/run_bench.py      # benchmark: WAV clips -> speech-to-text -> question -> model timings
+├── logs/                   # interlyq.log (created on first run, not in git)
 ├── assets/                 # logo, banner, icons
 └── tests/                  # venv\Scripts\python -m unittest discover -s tests
 ```

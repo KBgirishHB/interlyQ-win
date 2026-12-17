@@ -3,6 +3,7 @@
 Recording uses sounddevice directly, so the *selected* device works on every
 platform without PyAudio. Recording stops after `silence_seconds` of silence.
 """
+import logging
 import queue
 import sys
 import threading
@@ -22,8 +23,12 @@ try:
 except ImportError:
     sr = None
 
+from core import stt
 from core.question_extractor import pick_alternative
+from core.stt import SpeechGate
 from core.system_audio import SystemAudioError, SystemAudioStream, system_audio_supported
+
+log = logging.getLogger("interlyq.audio")
 
 
 class AudioError(Exception):
@@ -83,6 +88,13 @@ class VoiceRecorder:
         self.silence_seconds = silence_seconds
         self.max_seconds = max_seconds
         self.no_speech_timeout = no_speech_timeout
+        self._gate = None
+
+    @property
+    def gate(self):
+        if self._gate is None:
+            self._gate = SpeechGate()
+        return self._gate
 
     def open_mic(self):
         """(stream, rate) for the selected microphone."""
@@ -123,7 +135,12 @@ class VoiceRecorder:
                 ambient.append(rms)
                 continue
             threshold = max(350.0, (sum(ambient) / len(ambient)) * 2.5 if ambient else 0)
-            if rms > threshold:
+            speech = rms > threshold
+            if rms > 120.0 and self.gate.ok:  # Silero: music / clicks / chimes are not speech
+                recent = np.concatenate(frames[-max(1, int(SpeechGate.WINDOW * rate / block)):])
+                verdict = self.gate.is_speech(recent.tobytes(), rate)
+                speech = speech if verdict is None else verdict
+            if speech:
                 if not started:
                     t_speech = time.time()
                 started, silent = True, 0.0
@@ -144,7 +161,18 @@ class VoiceRecorder:
     @staticmethod
     def transcribe(pcm, rate, language="en-US", hints=None):
         """Speech -> text. With `hints` (meeting terms), pick the recognizer alternative
-        that contains them, e.g. "SD-WAN" over "SSB Bank"."""
+        that contains them, e.g. "SD-WAN" over "SSB Bank".
+
+        Local faster-whisper by default (core.stt); Google when chosen or not installed."""
+        if stt.engine() == "whisper":
+            try:
+                text = stt.whisper_transcribe(pcm, rate, language, hints)
+            except Exception as exc:
+                log.exception("whisper failed")
+                raise AudioError(f"Local speech-to-text failed: {exc}")
+            if not text or text.strip(" .") == "":
+                raise AudioError("Sorry, I couldn't understand that. Please try again.")
+            return text
         if sr is None:
             raise AudioError("Voice input needs 'SpeechRecognition' (pip install -r requirements.txt).")
         audio = sr.AudioData(pcm, rate, 2)
@@ -196,10 +224,20 @@ class MeetingListener:
         stream, rate = self.recorder.open_mic()
         return stream, rate, "mic"
 
-    def run(self, stop_event, on_text, on_level=None, on_error=None):
+    def run(self, stop_event, on_text, on_level=None, on_error=None, on_device=None):
+        # Stages run in their own threads joined by a queue: capture -> speech-to-text -> UI
+        # (question detection + model). A watchdog restarts the speech-to-text stage if it dies.
         clips = queue.Queue()
 
         def transcriber():
+            if stt.engine() == "whisper":
+                try:
+                    stt.load_model()  # load now, so the first sentence isn't slow
+                except Exception as exc:
+                    log.exception("whisper model load failed")
+                    if on_error:
+                        on_error(f"Local speech-to-text could not load ({exc}). Using Google instead.")
+                    stt.SETTINGS["engine"] = "google"
             while True:
                 clip = clips.get()
                 if clip is None:
@@ -210,19 +248,32 @@ class MeetingListener:
                     if on_error and "understand" not in str(exc):  # ignore unclear audio
                         on_error(str(exc))
                     continue
+                except Exception:
+                    log.exception("transcriber error")
+                    continue
                 if text.strip():
                     on_text(text.strip())
 
+        def start_worker():
+            t = threading.Thread(target=transcriber, daemon=True, name="stt")
+            t.start()
+            return t
+
         stream, rate, _label = self.open(on_error)
-        worker = threading.Thread(target=transcriber, daemon=True)
-        worker.start()
+        if on_device and hasattr(stream, "on_device"):
+            stream.on_device = on_device  # "🔊 Now listening: Jabra Evolve2"
+        worker = start_worker()
         try:
             with stream:  # one stream for the whole meeting: nothing is lost between sentences
                 while not stop_event.is_set():
                     try:
-                        clips.put(self.recorder.capture(stream, rate, stop_event, on_level))
+                        clip = self.recorder.capture(stream, rate, stop_event, on_level)
                     except Cancelled:
                         break
+                    if not worker.is_alive():  # watchdog
+                        log.warning("speech-to-text stage stopped; restarting it")
+                        worker = start_worker()
+                    clips.put(clip)
         except SystemAudioError as exc:
             raise AudioError(str(exc))
         except Exception as exc:

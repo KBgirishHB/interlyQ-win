@@ -22,7 +22,8 @@ DEFAULTS = {
     "accent_color": "#00A8FF",
     "font_size": 12,
     "always_on_top": True,
-    "hide_from_screen_share": True,  # you see the window, screen shares/recordings don't
+    # off by default: tell people you use an AI assistant. On = screen shares/recordings don't show it
+    "hide_from_screen_share": False,
     "minimize_to_tray": False,
     "window": {"x": None, "y": None, "w": 380, "h": 520},
     # Audio
@@ -30,11 +31,15 @@ DEFAULTS = {
     "audio_device_name": "",       # saved name, used to re-find the device if indexes shift
     "silence_seconds": 2.0,
     "speech_language": "en-US",
+    # Speech-to-text: local faster-whisper (audio stays on the PC) + Silero VAD; "google" = online
+    "stt": {"engine": "auto", "whisper_model": "small.en", "compute_type": "int8", "beam_size": 1,
+            "vad": "silero"},
     # AI
     "provider": "ollama",
     "auto_fallback": True,         # try other providers that have an API key if the primary fails
     "providers": {
-        "ollama": {"endpoint": "http://localhost:11434/api/chat", "model": "qwen2.5:7b",
+        # 127.0.0.1, not localhost: Windows tries IPv6 ::1 first, which adds a delay per request
+        "ollama": {"endpoint": "http://127.0.0.1:11434/api/chat", "model": "qwen2.5:7b",
                    "api_key": "", "task_models": {}},
         "nim": {"endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
                 "model": "meta/llama-3.1-8b-instruct", "api_key": "", "task_models": {}},
@@ -44,7 +49,11 @@ DEFAULTS = {
     # Token budget per task (max output tokens). Small caps = fast + cheap.
     "max_tokens": {"answer": 400, "teach": 900, "flashcards": 700, "quiz": 900, "meeting": 350},
     # Live Meeting mode: continuous listening + streamed answers
-    "meeting": {"silence_seconds": 0.7, "max_utterance_seconds": 20,
+    # silence_seconds: end of speech (Silero VAD makes a short value safe); a sentence that stops
+    # mid-thought waits pause_seconds for the rest, a finished one only settle_seconds
+    "meeting": {"silence_seconds": 0.5, "max_utterance_seconds": 20,
+                "settle_seconds": 0.5, "pause_seconds": 1.6, "merge_seconds": 8,
+                "examples_per_question": 2,
                 "context_chars": 1200, "auto_answer": True,
                 "context": "",           # (older single-box context; kept for upgrades)
                 # Live Meeting setup template, shown when Live Meeting starts = the model's memory
@@ -79,7 +88,7 @@ class Config:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.data = self._load()
 
-    CONFIG_VERSION = 3
+    CONFIG_VERSION = 4
 
     def _load(self):
         if self.path.exists():
@@ -107,6 +116,11 @@ class Config:
             profile = data["meeting"].setdefault("profile", {})
             if not profile.get("topic") and data["meeting"].get("context"):
                 profile["topic"] = data["meeting"]["context"]
+        if raw.get("config_version", 1) < 4:
+            # v4: local Whisper + Silero VAD -> shorter end-of-speech pause; IPv4 Ollama endpoint
+            data["meeting"]["silence_seconds"] = min(data["meeting"].get("silence_seconds", 0.5), 0.5)
+            ollama = data["providers"]["ollama"]
+            ollama["endpoint"] = ollama.get("endpoint", "").replace("//localhost:", "//127.0.0.1:")
         data["config_version"] = self.CONFIG_VERSION
         return data
 
