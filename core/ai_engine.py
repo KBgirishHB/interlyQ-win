@@ -113,6 +113,33 @@ def meeting_brief_stable(profile, fallback=""):
     return "\n\n".join(parts)
 
 
+# CPU fast mode: ~200-token prompt and 2-3 sentence answers, so a CPU-only PC shows the
+# first word in seconds instead of half a minute. Same voice and rules, much shorter.
+MEETING_FAST_PROMPT = """You are interlyQ. Write what the user will SAY OUT LOUD in a live meeting: first person, natural, confident.
+
+BRIEF (the user's own facts):
+{context}
+
+Rules: the question comes from speech-to-text; silently fix misheard terms using the brief (e.g. "SD VAN" → "SD-WAN") and ignore fillers. Follow-ups refer to the previous question. Answer in 2-3 short sentences (max 60 words): a short opener, the plain answer, then one real example only if one is given (use only facts given; never invent companies, places or numbers). No bullets.
+
+Format:
+❓ [corrected question]
+[answer]"""
+
+FAST_SECTIONS = [("topic", "TOPIC", 300), ("role", "MY ROLE", 200), ("roles", "ROLES", 400),
+                 ("terms", "KEY TERMS", 300)]
+
+
+def meeting_brief_fast(profile, fallback=""):
+    """Compact brief for CPU fast mode: each tab clipped, examples sent per question."""
+    profile = profile or {}
+    parts = [f"{heading}: {' '.join(profile[key].split())[:limit]}" for key, heading, limit in FAST_SECTIONS
+             if (profile.get(key) or "").strip()]
+    if not parts and fallback.strip():
+        parts = [f"TOPIC: {' '.join(fallback.split())[:300]}"]
+    return "\n".join(parts) or "Not given: infer the topic from the question. Use general examples only."
+
+
 OLLAMA_DOWN ="Ollama not detected. See INSTALL_OLLAMA.md for setup."
 
 
@@ -205,6 +232,16 @@ class AIEngine:
     def __init__(self, config):
         self.cfg = config
         self._tags, self._tags_at = None, 0.0
+
+    def fast_mode(self):
+        """CPU fast mode: on by default for the local model; cloud models are fast anyway."""
+        return (self.cfg.get("provider", "ollama") == "ollama"
+                and bool(self.cfg.get("meeting", {}).get("fast_mode", True)))
+
+    def num_ctx(self):
+        """One context size for every request (and the warm-up): a different value makes
+        Ollama reload the model. Speed depends on the tokens sent, not on this size."""
+        return int(self.cfg.get("num_ctx", 4096))
 
     # ---- models ------------------------------------------------------------
     def installed_models(self, max_age=30.0):
@@ -305,7 +342,8 @@ class AIEngine:
                 requests.post(f"{base}/api/chat", timeout=300, json=payload)
                 return
             requests.post(f"{base}/api/generate", timeout=120,
-                          json={"model": self.resolve_model(settings["model"]), "keep_alive": keep})
+                          json={"model": self.resolve_model(settings["model"]), "keep_alive": keep,
+                                "options": {"num_ctx": self.num_ctx()}})
         except requests.RequestException:
             pass  # ping() already reports a missing Ollama
 
@@ -357,7 +395,7 @@ class AIEngine:
             "model": model, "messages": msgs, "stream": stream,
             "keep_alive": self.cfg.get("ollama_keep_alive", "30m"),
             "options": {"num_predict": limit, "temperature": self.cfg.get("temperature", 0.3),
-                        "num_ctx": self.cfg.get("num_ctx", 4096)},
+                        "num_ctx": self.num_ctx()},
         }
         if is_thinking_model(model):
             payload["think"] = False  # qwen3 & co: answer directly, no slow thinking step

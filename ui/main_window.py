@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
 from core import stt
-from core.ai_engine import (MEETING_PROMPT, SYSTEM_PROMPT, TEACH_PROMPT, AIEngine, meeting_brief,  # noqa: F401
-                            meeting_brief_stable)
+from core.ai_engine import (MEETING_FAST_PROMPT, MEETING_PROMPT, SYSTEM_PROMPT, TEACH_PROMPT,  # noqa: F401
+                            AIEngine, meeting_brief, meeting_brief_fast, meeting_brief_stable)
 from core.audio_manager import audio_available, resolve_device
 from core.examples_index import ExampleIndex
 from core.bookmarks import BookmarkManager
@@ -169,6 +169,10 @@ class MainWindow(QWidget):
         self.speakers_action.setChecked(self.cfg.get("meeting", {}).get("source", "speakers") == "speakers")
         self.speakers_action.toggled.connect(self.set_meeting_source)
         menu.addAction(self.speakers_action)
+        self.fast_action = QAction("⚡ CPU fast mode (2-3 sentence answers)", self, checkable=True)
+        self.fast_action.setChecked(bool(self.cfg.get("meeting", {}).get("fast_mode", True)))
+        self.fast_action.toggled.connect(self.set_fast_mode)
+        menu.addAction(self.fast_action)
         self.share_action = QAction("🙈 Hide from screen share (Ctrl+Shift+S)", self, checkable=True)
         self.share_action.setChecked(self.cfg.get("hide_from_screen_share", True))
         self.share_action.toggled.connect(self.toggle_share_hide)
@@ -585,6 +589,17 @@ class MainWindow(QWidget):
                               else "the microphone selected in 🎤 ▼.") +
                              (" Restart Live Meeting (Ctrl+L twice) to apply." if restart else ""))
 
+    def set_fast_mode(self, on):
+        self.cfg.data.setdefault("meeting", {})["fast_mode"] = bool(on)
+        self.cfg.save()
+        self.show_chat()
+        self.chat.add_system("⚡ CPU fast mode ON: short prompt and 2-3 sentence answers, so the first word "
+                             "comes in seconds on a PC without a GPU." if on else
+                             "⚡ CPU fast mode OFF: full prompt and longer answers (best with a GPU or Groq).")
+        if self._meeting and self._meeting.is_running():  # prepare the new prompt now
+            self._run(self.engine.warm_up, self._meeting_system(), on_done=lambda _: None,
+                      on_fail=lambda _: None)
+
     def open_setup_check(self):
         from ui.setup_check import run_setup_check
         run_setup_check(self.cfg, self, force=True)
@@ -626,6 +641,8 @@ class MainWindow(QWidget):
     def _meeting_system(self):
         """System prompt that stays the same for the whole meeting (Ollama caches it)."""
         m = self.cfg.get("meeting", {})
+        if self.engine.fast_mode():
+            return MEETING_FAST_PROMPT.replace("{context}", meeting_brief_fast(m.get("profile"), m.get("context", "")))
         return MEETING_PROMPT.replace("{context}", meeting_brief_stable(m.get("profile"), m.get("context", "")))
 
     # How a spoken question becomes one answer:
@@ -688,13 +705,17 @@ class MainWindow(QWidget):
         # A new question wins: stop the answer still streaming and start this one at once.
         self._cancel_live("  ⏭ (new question)")
         m = self.cfg.get("meeting", {})
-        context = " ".join(self._heard)[-int(m.get("context_chars", 600)):]
+        fast = self.engine.fast_mode()
+        # CPU fast mode sends ~4x fewer tokens: short transcript, 1 earlier Q&A, 1 example
+        context = " ".join(self._heard)[-(200 if fast else int(m.get("context_chars", 600))):]
         messages = []
-        for q, a in self._qa:  # earlier questions of this meeting, so follow-ups make sense
-            messages += [{"role": "user", "content": q}, {"role": "assistant", "content": a[:400]}]
+        history = list(self._qa)[-1:] if fast else self._qa
+        for q, a in history:  # earlier questions of this meeting, so follow-ups make sense
+            messages += [{"role": "user", "content": q},
+                         {"role": "assistant", "content": a[:200 if fast else 400]}]
         # stable system prompt first (cached by Ollama) -> earlier Q&A -> the new part:
-        # top-2 matching real-life examples + transcript + latest question
-        examples = self._examples.search(question, int(m.get("examples_per_question", 2)))
+        # top matching real-life examples + transcript + latest question
+        examples = self._examples.search(question, 1 if fast else int(m.get("examples_per_question", 2)))
         picked = ("REAL-LIFE EXAMPLES (best matches for this question):\n" + "\n".join(examples) + "\n\n"
                   if examples else "")
         messages.append({"role": "user",
@@ -702,7 +723,7 @@ class MainWindow(QWidget):
         card = self.chat.add_stream(question)
         self._last_q = (question, card, time.monotonic())
         system = self._meeting_system()
-        worker = StreamWorker(self.engine, messages, system, task="meeting")
+        worker = StreamWorker(self.engine, messages, system, task="meeting_fast" if fast else "meeting")
 
         def on_token(piece):  # ignore tokens already queued from a cancelled stream
             if not worker.is_cancelled():

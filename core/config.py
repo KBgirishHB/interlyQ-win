@@ -47,13 +47,14 @@ DEFAULTS = {
                  "model": "llama-3.1-8b-instant", "api_key": "", "task_models": {}},
     },
     # Token budget per task (max output tokens). Small caps = fast + cheap.
-    "max_tokens": {"answer": 400, "teach": 900, "flashcards": 700, "quiz": 900, "meeting": 230},
+    "max_tokens": {"answer": 400, "teach": 900, "flashcards": 700, "quiz": 900, "meeting": 230, "meeting_fast": 110},
     # Live Meeting mode: continuous listening + streamed answers
     # silence_seconds: end of speech (Silero VAD makes a short value safe); a sentence that stops
     # mid-thought waits pause_seconds for the rest, a finished one only settle_seconds
     "meeting": {"silence_seconds": 0.5, "max_utterance_seconds": 20,
                 "settle_seconds": 0.5, "pause_seconds": 1.6, "merge_seconds": 8,
                 "examples_per_question": 2,
+                "fast_mode": True,       # CPU fast mode: short prompt + 2-3 sentence answers (local model)
                 "context_chars": 600, "auto_answer": True,
                 "context": "",           # (older single-box context; kept for upgrades)
                 # Live Meeting setup template, shown when Live Meeting starts = the model's memory

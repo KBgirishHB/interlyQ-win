@@ -196,6 +196,24 @@ class LiveMeetingTests(unittest.TestCase):
         self.assertIn("VPN", idx.search("explain an ipsec vpn tunnel", 1)[0])
         self.assertEqual(ExampleIndex("").search("anything"), [])
 
+    def test_cpu_fast_mode_prompt_is_small(self):
+        from core.ai_engine import (MEETING_FAST_PROMPT, MEETING_PROMPT, AIEngine, meeting_brief_fast,
+                                    meeting_brief_stable)
+        profile = {"topic": "AI security review " * 30, "terms": "NIST, RegEx, prompt injection " * 20,
+                   "examples": "Acme, Pune: guardrails", "roles": "AI Security Architect " * 60, "role": "Architect"}
+        fast = MEETING_FAST_PROMPT.replace("{context}", meeting_brief_fast(profile))
+        full = MEETING_PROMPT.replace("{context}", meeting_brief_stable(profile))
+        self.assertLess(len(fast), 2200)               # ~550 tokens at most, whatever the tabs hold
+        self.assertLess(len(fast) * 2, len(full))
+        self.assertNotIn("Acme, Pune", fast)          # examples go with each question
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(Path(tmp) / "c.json")
+            engine = AIEngine(cfg)
+            self.assertTrue(engine.fast_mode())        # on by default for the local model
+            self.assertEqual(cfg.get("max_tokens")["meeting_fast"], 110)
+            cfg.data["provider"] = "groq"
+            self.assertFalse(engine.fast_mode())       # cloud models are fast anyway
+
     def test_stable_brief_keeps_examples_out(self):
         from core.ai_engine import meeting_brief_stable
         brief = meeting_brief_stable({"topic": "SD-WAN review", "examples": "Acme, Pune: VPN",

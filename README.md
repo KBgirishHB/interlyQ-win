@@ -201,6 +201,12 @@ ollama pull phi4-mini
 
 **A new question starts at once.** When a new question interrupts an answer (⏭), interlyQ closes that request, and Ollama stops working on it immediately, even if it hasn't written a word yet. Before, the old answer kept running and the next one waited behind it, which left empty answer boxes on slower PCs.
 
+**⚡ CPU fast mode** (on by default with Ollama; switch it with **🎓 → ⚡ CPU fast mode**). For PCs without a GPU:
+- Sends about 420 tokens per question instead of about 1150: a short system prompt, your tabs clipped, the single best example, the last 200 characters of the transcript and only the previous question and answer.
+- Answers are 2–3 sentences (at most 60 words, 110 tokens), in the same spoken style.
+- On a PC that reads 37 tokens/s and writes 5 tokens/s, the first word comes in about 5–11 s and the full answer in about 25 s, instead of 31 s and 75 s.
+- It's off automatically with Groq or NIM, which are fast anyway. Turn it off for longer answers if you have a GPU.
+
 **Tuned for CPUs.**
 - Live answers are capped at about 150 words (230 tokens), and only the last 600 characters of the transcript are sent.
 - Whisper uses a quarter of the CPU cores (2 to 4), so most of the CPU is left for Ollama. Change this with `"cpu_threads"` under `stt`.
