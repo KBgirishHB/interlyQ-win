@@ -154,7 +154,7 @@ class LiveMeetingTests(unittest.TestCase):
             path.write_text(json.dumps({"max_tokens": {"meeting": 180},
                                         "meeting": {"silence_seconds": 0.8, "context": "SD-WAN review"}}))
             cfg = Config(path)
-            self.assertEqual(cfg.get("max_tokens")["meeting"], 350)
+            self.assertEqual(cfg.get("max_tokens")["meeting"], 230)  # v6: short live answers
             self.assertEqual(cfg.get("meeting")["silence_seconds"], 0.5)  # v4: VAD -> shorter pause
             self.assertEqual(cfg.get("meeting")["profile"]["topic"], "SD-WAN review")  # old box -> Topic tab
             self.assertEqual(cfg.get("meeting")["profile"]["roles"], "")

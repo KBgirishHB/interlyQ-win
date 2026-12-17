@@ -8,6 +8,7 @@ Token optimisation built in:
 """
 import http.client
 import json
+import logging
 import re
 import socket
 import threading
@@ -170,6 +171,19 @@ def _drop_think(piece, inside):
     return out, inside
 
 
+def _log_speed(model, data):
+    """Ollama's own timings -> logs/interlyq.log, e.g. 'prompt 820 tok in 41.0s (20 tok/s)'."""
+    try:
+        pc, pd = data.get("prompt_eval_count", 0), data.get("prompt_eval_duration", 0) / 1e9
+        ec, ed = data.get("eval_count", 0), data.get("eval_duration", 0) / 1e9
+        load = data.get("load_duration", 0) / 1e9
+        logging.getLogger("interlyq.model").info(
+            "%s: load %.1fs, prompt %d tok in %.1fs (%.0f tok/s), answer %d tok in %.1fs (%.1f tok/s)",
+            model, load, pc, pd, pc / pd if pd else 0, ec, ed, ec / ed if ed else 0)
+    except Exception:
+        pass
+
+
 def fastest(models):
     """Smallest installed chat model = fastest on the same PC. models: [{name, size}]."""
     chat = [m for m in models if m.get("name") and not any(x in m["name"].lower() for x in NON_CHAT)]
@@ -261,6 +275,12 @@ class AIEngine:
         except AIError:
             if parts:
                 raise  # partly streamed: don't repeat text
+            # Only fall back to a *cloud* provider that has a key. Retrying the same slow local
+            # model silently doubled the wait (the "empty answer box" on slow PCs).
+            others = [p for p in PROVIDERS if p != name and p != "ollama"
+                      and self.cfg.provider_settings(p).get("api_key")] if self.cfg.get("auto_fallback", True) else []
+            if not others:
+                raise
             text = self.chat(messages, system, task=task, max_tokens=limit)
             if on_token:
                 on_token(text)
@@ -415,6 +435,7 @@ class AIEngine:
                     if piece:
                         yield piece
                 if data.get("done"):
+                    _log_speed(model, data)
                     break
         finally:
             conn.close()

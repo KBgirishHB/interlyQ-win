@@ -8,6 +8,7 @@
 Google speech-to-text stays available: config.json → "stt": {"engine": "google"}.
 """
 import logging
+import os
 import threading
 
 try:
@@ -23,6 +24,7 @@ SETTINGS = {
     "compute_type": "int8",
     "beam_size": 1,              # 1 = fastest; 5 = a little more accurate
     "vad": "silero",             # silero | energy
+    "cpu_threads": 0,            # 0 = auto (a quarter of the cores, 2-4), the rest stay with Ollama
 }
 
 _model, _model_name, _lock = None, None, threading.Lock()
@@ -58,7 +60,10 @@ def load_model():
         if _model is None or _model_name != name:
             from faster_whisper import WhisperModel
             log.info("loading whisper model %s", name)
-            _model = WhisperModel(name, device="cpu", compute_type=SETTINGS["compute_type"])
+            # leave most CPU cores to Ollama: both on the CPU at full speed slows the answer a lot
+            threads = SETTINGS.get("cpu_threads") or max(2, min(4, (os.cpu_count() or 4) // 4))
+            _model = WhisperModel(name, device="cpu", compute_type=SETTINGS["compute_type"],
+                                  cpu_threads=int(threads))
             _model_name = name
     return _model
 

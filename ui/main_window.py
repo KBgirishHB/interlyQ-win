@@ -67,6 +67,16 @@ class InputBox(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+def _same_question(a, b):
+    """True when two transcripts are the same question (punctuation / small mishearing aside)."""
+    from difflib import SequenceMatcher
+
+    def norm(s):
+        return " ".join("".join(c.lower() if c.isalnum() else " " for c in s).split())
+    a, b = norm(a), norm(b)
+    return bool(a and b) and (a == b or SequenceMatcher(None, a, b).ratio() >= 0.85)
+
+
 class MainWindow(QWidget):
     hotkey_toggle = Signal()  # from the optional global hotkey thread
 
@@ -671,13 +681,17 @@ class MainWindow(QWidget):
             card.append_text(note)
 
     def _answer_live(self, question):
+        # The same question heard again (speaker repeats it, or a second transcript) must not
+        # restart the answer that is already being prepared: that is what left boxes empty.
+        if self._live_stream is not None and self._last_q and _same_question(question, self._last_q[0]):
+            return
         # A new question wins: stop the answer still streaming and start this one at once.
         self._cancel_live("  ⏭ (new question)")
         m = self.cfg.get("meeting", {})
-        context = " ".join(self._heard)[-int(m.get("context_chars", 1200)):]
+        context = " ".join(self._heard)[-int(m.get("context_chars", 600)):]
         messages = []
         for q, a in self._qa:  # earlier questions of this meeting, so follow-ups make sense
-            messages += [{"role": "user", "content": q}, {"role": "assistant", "content": a[:600]}]
+            messages += [{"role": "user", "content": q}, {"role": "assistant", "content": a[:400]}]
         # stable system prompt first (cached by Ollama) -> earlier Q&A -> the new part:
         # top-2 matching real-life examples + transcript + latest question
         examples = self._examples.search(question, int(m.get("examples_per_question", 2)))
@@ -689,19 +703,46 @@ class MainWindow(QWidget):
         self._last_q = (question, card, time.monotonic())
         system = self._meeting_system()
         worker = StreamWorker(self.engine, messages, system, task="meeting")
-        # ignore tokens already queued from a cancelled stream
-        worker.token.connect(lambda piece: None if worker.is_cancelled() else card.append_text(piece))
+
+        def on_token(piece):  # ignore tokens already queued from a cancelled stream
+            if not worker.is_cancelled():
+                self._stop_wait()
+                card.append_text(piece)
+        worker.token.connect(on_token)
         worker.done.connect(lambda text: self._live_done(worker, question, text))
         worker.failed.connect(lambda err: self._live_done(worker, question, None, card, err))
         self._live_stream = (worker, card)
         self.cfg.record_question(extract_topic(question))
+        self._start_wait()
         worker.start()
+
+    # "⏳ qwen2.5:3b is preparing the answer… 12 s" until the first word arrives
+    def _start_wait(self):
+        provider = self.cfg.get("provider", "ollama")
+        model = (self.engine.resolve_model(self.cfg.provider_settings("ollama")["model"])
+                 if provider == "ollama" else PROVIDERS.get(provider, provider))
+        self._wait_started, self._wait_model = time.monotonic(), model
+        if not hasattr(self, "_wait_timer"):
+            self._wait_timer = QTimer(self, interval=1000, timeout=self._tick_wait)
+        self._wait_timer.start()
+        self._tick_wait()
+
+    def _tick_wait(self):
+        secs = int(time.monotonic() - self._wait_started)
+        hint = "  (slow: pick a smaller model in ⚙)" if secs >= 20 else ""
+        self.chat.show_thinking(f"⏳ {self._wait_model} is preparing the answer · {secs} s{hint}")
+
+    def _stop_wait(self):
+        if hasattr(self, "_wait_timer") and self._wait_timer.isActive():
+            self._wait_timer.stop()
+            self.chat.hide_thinking()
 
     def _live_done(self, worker, question, text, card=None, error=None):
         if worker.is_cancelled():
             return
         if self._live_stream and self._live_stream[0] is worker:
             self._live_stream = None
+        self._stop_wait()
         if error:
             card.append_text("⚠ " + error)
         elif text:
@@ -710,6 +751,7 @@ class MainWindow(QWidget):
             self.memory.add("assistant", text)
 
     def _meeting_finished(self):
+        self._stop_wait()
         self._meeting = None
         self.audio.set_listening(False)
         self._update_badge()

@@ -201,6 +201,12 @@ ollama pull phi4-mini
 
 **A new question starts at once.** When a new question interrupts an answer (⏭), interlyQ closes that request, and Ollama stops working on it immediately, even if it hasn't written a word yet. Before, the old answer kept running and the next one waited behind it, which left empty answer boxes on slower PCs.
 
+**Tuned for CPUs.**
+- Live answers are capped at about 150 words (230 tokens), and only the last 600 characters of the transcript are sent.
+- Whisper uses a quarter of the CPU cores (2 to 4), so most of the CPU is left for Ollama. Change this with `"cpu_threads"` under `stt`.
+- When the speaker repeats the same question, or it's transcribed twice, the answer already in progress keeps going instead of restarting.
+- If the model fails or times out, the error shows in the answer box straight away. interlyQ no longer quietly asks the same slow model a second time.
+
 To compare models on your PC, use the benchmark below.
 
 ### Benchmark mode
@@ -318,6 +324,7 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 | The example doesn't match the question | Add more examples, one per line, each naming the technology used |
 | First answer is slow | The model is loading into memory. interlyQ preloads it when Live Meeting starts and keeps it loaded for 30 minutes |
 | Answers are slow on a laptop | Plug in the charger, and pull a small model (`ollama pull qwen2.5:3b`). With **⚡ Auto** it's used by itself |
+| How fast is my model? | While an answer is being prepared, the bar shows **⏳ model is preparing the answer · N s**. After each answer, `logs\interlyq.log` records the real speed, for example `prompt 820 tok in 41.0s (20 tok/s), answer 180 tok in 30.0s (6.0 tok/s)`. For live use you want the first word within about 10 s |
 | Question shows but the answer box stays empty | The model is too slow to start before the next question. Pull `qwen2.5:3b`, `qwen3:4b` or `phi4-mini` and keep **⚡ Auto**. Check speed with `ollama run qwen2.5:3b --verbose "hi"`: aim for over 10 tokens/s |
 | "Speech service unavailable" | Only with Google speech-to-text: it needs internet (a company proxy can block it). Install local Whisper (Setup check) to avoid it |
 | Anything else went wrong | Open `logs\interlyq.log` in the interlyQ-win folder: errors are written there (3 files of 1 MB, rotated) |

@@ -47,14 +47,14 @@ DEFAULTS = {
                  "model": "llama-3.1-8b-instant", "api_key": "", "task_models": {}},
     },
     # Token budget per task (max output tokens). Small caps = fast + cheap.
-    "max_tokens": {"answer": 400, "teach": 900, "flashcards": 700, "quiz": 900, "meeting": 350},
+    "max_tokens": {"answer": 400, "teach": 900, "flashcards": 700, "quiz": 900, "meeting": 230},
     # Live Meeting mode: continuous listening + streamed answers
     # silence_seconds: end of speech (Silero VAD makes a short value safe); a sentence that stops
     # mid-thought waits pause_seconds for the rest, a finished one only settle_seconds
     "meeting": {"silence_seconds": 0.5, "max_utterance_seconds": 20,
                 "settle_seconds": 0.5, "pause_seconds": 1.6, "merge_seconds": 8,
                 "examples_per_question": 2,
-                "context_chars": 1200, "auto_answer": True,
+                "context_chars": 600, "auto_answer": True,
                 "context": "",           # (older single-box context; kept for upgrades)
                 # Live Meeting setup template, shown when Live Meeting starts = the model's memory
                 "profile": {"topic": "", "terms": "", "examples": "", "roles": "", "role": ""},
@@ -88,7 +88,7 @@ class Config:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.data = self._load()
 
-    CONFIG_VERSION = 5
+    CONFIG_VERSION = 6
 
     def _load(self):
         if self.path.exists():
@@ -126,6 +126,11 @@ class Config:
             ollama = data["providers"]["ollama"]
             if ollama.get("model") in ("", "qwen2.5:7b"):
                 ollama["model"] = "auto"
+        if raw.get("config_version", 1) < 6:
+            # v6: a CPU writes ~5-10 words/s, so keep live answers short (150 words ~ 200 tokens)
+            # and send less transcript: the first word appears much sooner
+            data["max_tokens"]["meeting"] = min(data["max_tokens"].get("meeting", 230), 230)
+            data["meeting"]["context_chars"] = min(data["meeting"].get("context_chars", 600), 600)
         data["config_version"] = self.CONFIG_VERSION
         return data
 
