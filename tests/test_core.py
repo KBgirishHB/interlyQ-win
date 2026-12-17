@@ -214,6 +214,26 @@ class LiveMeetingTests(unittest.TestCase):
             cfg.data["provider"] = "groq"
             self.assertFalse(engine.fast_mode())       # cloud models are fast anyway
 
+    def test_weak_gpu_runs_on_cpu(self):
+        import subprocess
+        import types
+        from core import ai_engine
+        real_run = subprocess.run
+        try:
+            for out, weak in [("NVIDIA GeForce GT 710, 2048\n", True), ("NVIDIA GeForce RTX 3060, 12288\n", False),
+                              ("", False)]:
+                subprocess.run = lambda *a, _o=out, **k: types.SimpleNamespace(stdout=_o)
+                self.assertEqual(ai_engine._detect_weak_gpu(), weak, out)
+        finally:
+            subprocess.run = real_run
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(Path(tmp) / "c.json")
+            engine = ai_engine.AIEngine(cfg)
+            cfg.data["ollama_gpu"] = "cpu"
+            self.assertEqual(engine._ollama_payload("qwen2.5:3b", [], 10)["options"]["num_gpu"], 0)
+            cfg.data["ollama_gpu"] = "gpu"
+            self.assertNotIn("num_gpu", engine._ollama_payload("qwen2.5:3b", [], 10)["options"])
+
     def test_stable_brief_keeps_examples_out(self):
         from core.ai_engine import meeting_brief_stable
         brief = meeting_brief_stable({"topic": "SD-WAN review", "examples": "Acme, Pune: VPN",

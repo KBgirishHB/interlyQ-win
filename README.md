@@ -207,6 +207,8 @@ ollama pull phi4-mini
 - On a PC that reads 37 tokens/s and writes 5 tokens/s, the first word comes in about 5–11 s and the full answer in about 25 s, instead of 31 s and 75 s.
 - It's off automatically with Groq or NIM, which are fast anyway. Turn it off for longer answers if you have a GPU.
 
+**Small GPUs are skipped.** An NVIDIA card with under 4 GB of memory (GT 710, GT 730, GT 1030…) is slower than the CPU. Ollama would still put part of the model on it (`ollama ps` shows e.g. `69%/31% CPU/GPU`), which makes every word wait for the card. interlyQ detects such a card with `nvidia-smi` and runs the model fully on the CPU instead (`num_gpu: 0`); the choice is written to `logs\interlyq.log`. To override, set `"ollama_gpu"` in `config.json`: `"cpu"` (always CPU) or `"gpu"` (let Ollama decide). A GPU with 6 GB or more (e.g. an RTX 3050 or better) makes local answers as smooth as on a Mac.
+
 **Tuned for CPUs.**
 - Live answers are capped at about 150 words (230 tokens), and only the last 600 characters of the transcript are sent.
 - Whisper uses a quarter of the CPU cores (2 to 4), so most of the CPU is left for Ollama. Change this with `"cpu_threads"` under `stt`.
@@ -330,6 +332,7 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 | The example doesn't match the question | Add more examples, one per line, each naming the technology used |
 | First answer is slow | The model is loading into memory. interlyQ preloads it when Live Meeting starts and keeps it loaded for 30 minutes |
 | Answers are slow on a laptop | Plug in the charger, and pull a small model (`ollama pull qwen2.5:3b`). With **⚡ Auto** it's used by itself |
+| Mac is smooth, Windows is slow | On Apple Silicon, Ollama uses the built-in GPU and fast shared memory. On Windows it only uses an NVIDIA (or supported AMD) GPU; with built-in graphics or a small card it runs on the CPU. Check with `ollama ps` while answering |
 | How fast is my model? | While an answer is being prepared, the bar shows **⏳ model is preparing the answer · N s**. After each answer, `logs\interlyq.log` records the real speed, for example `prompt 820 tok in 41.0s (20 tok/s), answer 180 tok in 30.0s (6.0 tok/s)`. For live use you want the first word within about 10 s |
 | Question shows but the answer box stays empty | The model is too slow to start before the next question. Pull `qwen2.5:3b`, `qwen3:4b` or `phi4-mini` and keep **⚡ Auto**. Check speed with `ollama run qwen2.5:3b --verbose "hi"`: aim for over 10 tokens/s |
 | "Speech service unavailable" | Only with Google speech-to-text: it needs internet (a company proxy can block it). Install local Whisper (Setup check) to avoid it |

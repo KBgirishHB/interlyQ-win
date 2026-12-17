@@ -62,6 +62,7 @@ DEFAULTS = {
                 "auto_start": True,    # start listening as soon as the app opens
                 "source": "speakers"}, # "speakers" = what the PC plays (not your mic) | "mic"
     "temperature": 0.3,
+    "ollama_gpu": "auto",          # auto = skip an NVIDIA GPU under 4 GB (GT 710…) | "cpu" | "gpu"
     "num_ctx": 4096,               # Ollama context window
     "ollama_keep_alive": "30m",    # keep model in RAM, avoids slow reloads
     "request_timeout": 120,

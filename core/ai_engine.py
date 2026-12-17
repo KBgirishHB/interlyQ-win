@@ -211,6 +211,34 @@ def _log_speed(model, data):
         pass
 
 
+_WEAK_GPU = None
+WEAK_GPU_MB = 4000
+
+
+def _detect_weak_gpu():
+    """NVIDIA GPU with < 4 GB memory -> True. No NVIDIA GPU / no nvidia-smi -> False."""
+    import subprocess
+    import sys
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=5,
+                             creationflags=0x08000000 if sys.platform == "win32" else 0).stdout
+    except Exception:
+        return False
+    cards = []
+    for line in out.strip().splitlines():
+        name, _, mem = line.rpartition(",")
+        try:
+            cards.append((name.strip(), float(mem)))
+        except ValueError:
+            pass
+    weak = bool(cards) and max(m for _n, m in cards) < WEAK_GPU_MB
+    if cards:
+        logging.getLogger("interlyq.model").info("GPU %s -> %s", cards,
+                                                 "CPU only (GPU too small/slow)" if weak else "GPU allowed")
+    return weak
+
+
 def fastest(models):
     """Smallest installed chat model = fastest on the same PC. models: [{name, size}]."""
     chat = [m for m in models if m.get("name") and not any(x in m["name"].lower() for x in NON_CHAT)]
@@ -237,6 +265,22 @@ class AIEngine:
         """CPU fast mode: on by default for the local model; cloud models are fast anyway."""
         return (self.cfg.get("provider", "ollama") == "ollama"
                 and bool(self.cfg.get("meeting", {}).get("fast_mode", True)))
+
+    def cpu_only(self):
+        """True = keep the whole model on the CPU (num_gpu 0).
+
+        "ollama_gpu": "auto" (default) skips an NVIDIA card with under 4 GB of memory
+        (GT 710, GT 1030…): splitting the model onto such a slow card is slower than the CPU.
+        "cpu" = always CPU, "gpu" = let Ollama decide."""
+        mode = self.cfg.get("ollama_gpu", "auto")
+        if mode == "cpu":
+            return True
+        if mode == "gpu":
+            return False
+        global _WEAK_GPU
+        if _WEAK_GPU is None:
+            _WEAK_GPU = _detect_weak_gpu()
+        return _WEAK_GPU
 
     def num_ctx(self):
         """One context size for every request (and the warm-up): a different value makes
@@ -343,7 +387,8 @@ class AIEngine:
                 return
             requests.post(f"{base}/api/generate", timeout=120,
                           json={"model": self.resolve_model(settings["model"]), "keep_alive": keep,
-                                "options": {"num_ctx": self.num_ctx()}})
+                                "options": dict({"num_ctx": self.num_ctx()},
+                                                **({"num_gpu": 0} if self.cpu_only() else {}))})
         except requests.RequestException:
             pass  # ping() already reports a missing Ollama
 
@@ -397,6 +442,8 @@ class AIEngine:
             "options": {"num_predict": limit, "temperature": self.cfg.get("temperature", 0.3),
                         "num_ctx": self.num_ctx()},
         }
+        if self.cpu_only():
+            payload["options"]["num_gpu"] = 0  # whole model on the CPU (weak GPU skipped)
         if is_thinking_model(model):
             payload["think"] = False  # qwen3 & co: answer directly, no slow thinking step
         if json_mode:
