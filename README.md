@@ -185,12 +185,23 @@ The Whisper model (about 250 MB for `small.en`) downloads once, on the first Liv
 
 ### Choosing a faster model
 
-`qwen2.5:7b` on the CPU is slow. Compare it with a smaller model on your own PC using the benchmark below before you switch. Candidates:
-- **Qwen3 4B Instruct 2507**: answers directly, without a thinking step. Find the exact tag on [ollama.com/library/qwen3](https://ollama.com/library/qwen3), then run `ollama pull <tag>`.
-- **qwen3.5:4b** with thinking turned off.
-- `qwen2.5:3b` as a safe fallback.
+`qwen2.5:7b` on the CPU is too slow for live answers. Pull one or more smaller models:
 
-To switch, put the tag in **⚙ Settings → Model**.
+```powershell
+ollama pull qwen2.5:3b
+ollama pull qwen3:4b
+ollama pull phi4-mini
+```
+
+**⚙ Settings → Model** is a dropdown of every model in `ollama list`, smallest (fastest) first. Press **↻** to reload it.
+- **⚡ Auto** (the default) uses the fastest model you have pulled. The status dot tooltip shows which one, for example `Auto → qwen2.5:3b`.
+- **Pick a model** to use that one instead. If it isn't pulled any more, interlyQ uses the fastest installed model instead of failing.
+- **qwen3** models normally "think" before answering. interlyQ switches that off (`think: false`) and hides any leftover thinking text, so answers start straight away.
+- **Upgrading.** If your saved model was the old default `qwen2.5:7b`, it changes to Auto. A model you chose yourself is kept.
+
+**A new question starts at once.** When a new question interrupts an answer (⏭), interlyQ closes that request, and Ollama stops working on it immediately, even if it hasn't written a word yet. Before, the old answer kept running and the next one waited behind it, which left empty answer boxes on slower PCs.
+
+To compare models on your PC, use the benchmark below.
 
 ### Benchmark mode
 
@@ -292,7 +303,7 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 | `python` opens the Microsoft Store | Settings → Apps → Advanced app settings → App execution aliases → switch off python.exe / python3.exe |
 | `pip install` fails building a package | Use Python 3.12 (wheels for every package exist). Delete `venv` and run `run.bat` again |
 | "Ollama not detected" / red ● | Start **Ollama** from the Start menu. Check with `curl.exe http://127.0.0.1:11434` |
-| "Model 'x' not found" | `ollama pull qwen2.5:7b`. The name in ⚙ Settings must match `ollama list` |
+| "Model 'x' not found" | Choose **⚡ Auto** in ⚙ Settings → Model, or pull it (`ollama pull qwen2.5:3b`) and press ↻ |
 | Nothing is heard from the call | The call must play on the **Windows default** playback device (Settings → System → Sound → Output). In Teams/Zoom, set the speaker to "Same as system". interlyQ follows default-device changes by itself (**🔊 Now listening: …**) |
 | Stopped hearing after I plugged in a headset | It should switch within 2 seconds and show **🔊 Now listening**. If not, check `logs\interlyq.log`, then restart Live Meeting with Ctrl+L twice |
 | First Live Meeting takes a minute to start | The Whisper model (~250 MB) is downloading once. Later starts take a few seconds |
@@ -306,7 +317,8 @@ Then double-click `run.bat`. If `requirements.txt` changed, it installs the new 
 | Answers sound like definitions / no example | Add your projects to **Real-life examples** and **Roles & Responsibilities** |
 | The example doesn't match the question | Add more examples, one per line, each naming the technology used |
 | First answer is slow | The model is loading into memory. interlyQ preloads it when Live Meeting starts and keeps it loaded for 30 minutes |
-| Answers are slow on a laptop | Plug in the charger, or use `qwen2.5:3b` |
+| Answers are slow on a laptop | Plug in the charger, and pull a small model (`ollama pull qwen2.5:3b`). With **⚡ Auto** it's used by itself |
+| Question shows but the answer box stays empty | The model is too slow to start before the next question. Pull `qwen2.5:3b`, `qwen3:4b` or `phi4-mini` and keep **⚡ Auto**. Check speed with `ollama run qwen2.5:3b --verbose "hi"`: aim for over 10 tokens/s |
 | "Speech service unavailable" | Only with Google speech-to-text: it needs internet (a company proxy can block it). Install local Whisper (Setup check) to avoid it |
 | Anything else went wrong | Open `logs\interlyq.log` in the interlyQ-win folder: errors are written there (3 files of 1 MB, rotated) |
 | The window shows in screen share | Press Ctrl+Shift+S to switch hiding on. Needs Windows 10 version 2004 or newer |

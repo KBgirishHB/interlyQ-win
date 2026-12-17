@@ -39,7 +39,7 @@ DEFAULTS = {
     "auto_fallback": True,         # try other providers that have an API key if the primary fails
     "providers": {
         # 127.0.0.1, not localhost: Windows tries IPv6 ::1 first, which adds a delay per request
-        "ollama": {"endpoint": "http://127.0.0.1:11434/api/chat", "model": "qwen2.5:7b",
+        "ollama": {"endpoint": "http://127.0.0.1:11434/api/chat", "model": "auto",  # auto = fastest model in `ollama list`
                    "api_key": "", "task_models": {}},
         "nim": {"endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
                 "model": "meta/llama-3.1-8b-instruct", "api_key": "", "task_models": {}},
@@ -88,7 +88,7 @@ class Config:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.data = self._load()
 
-    CONFIG_VERSION = 4
+    CONFIG_VERSION = 5
 
     def _load(self):
         if self.path.exists():
@@ -121,6 +121,11 @@ class Config:
             data["meeting"]["silence_seconds"] = min(data["meeting"].get("silence_seconds", 0.5), 0.5)
             ollama = data["providers"]["ollama"]
             ollama["endpoint"] = ollama.get("endpoint", "").replace("//localhost:", "//127.0.0.1:")
+        if raw.get("config_version", 1) < 5:
+            # v5: the old default qwen2.5:7b is too slow on a CPU -> Auto picks the fastest installed
+            ollama = data["providers"]["ollama"]
+            if ollama.get("model") in ("", "qwen2.5:7b"):
+                ollama["model"] = "auto"
         data["config_version"] = self.CONFIG_VERSION
         return data
 

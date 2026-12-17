@@ -34,9 +34,11 @@ def requirements(cfg):
         Requirement("ollama", "Ollama is installed and running",
                     "Install Ollama, then start it from the Start menu (llama icon in the tray).",
                     "winget install -e --id Ollama.Ollama", "https://ollama.com/download/windows"),
-        Requirement("model", f"Model {model} is downloaded",
-                    "Download the model (about 4.7 GB, one time).",
-                    f"ollama pull {model}", "https://ollama.com/library/qwen2.5"),
+        Requirement("model", "A model is downloaded (Auto uses the fastest one)" if model == "auto"
+                    else f"Model {model} is downloaded",
+                    "Download a fast model (about 2 GB, one time). Also good on a CPU: qwen3:4b, phi4-mini.",
+                    "ollama pull qwen2.5:3b" if model == "auto" else f"ollama pull {model}",
+                    "https://ollama.com/library/qwen2.5"),
         Requirement("speakers", "Speaker / headset audio can be captured",
                     "Set your headset or speakers as the default playback device in Sound settings. "
                     "Bluetooth: use the Stereo device, not Hands-Free.",
@@ -89,11 +91,15 @@ def _ollama(cfg):
 def _model(cfg):
     if cfg.get("provider", "ollama") != "ollama":
         return True, f"Not needed: using {cfg.get('provider')}"
+    from core.ai_engine import AIEngine
     model = cfg.provider_settings("ollama")["model"]
     try:
         installed = _tags(cfg)
     except requests.RequestException:
         return False, "Start Ollama first (step above)"
+    if model == "auto":
+        used = AIEngine(cfg).resolve_model("auto") if installed else None
+        return (True, f"Auto uses {used} ({len(installed)} installed)") if used else (False, "No model yet")
     if model in installed or f"{model}:latest" in installed:
         return True, "Downloaded"
     return False, "Not downloaded yet"

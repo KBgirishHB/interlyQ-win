@@ -158,9 +158,31 @@ class LiveMeetingTests(unittest.TestCase):
             self.assertEqual(cfg.get("meeting")["silence_seconds"], 0.5)  # v4: VAD -> shorter pause
             self.assertEqual(cfg.get("meeting")["profile"]["topic"], "SD-WAN review")  # old box -> Topic tab
             self.assertEqual(cfg.get("meeting")["profile"]["roles"], "")
-            self.assertEqual(cfg.get("config_version"), 4)
+            self.assertEqual(cfg.get("config_version"), Config.CONFIG_VERSION)
             self.assertIn("127.0.0.1", cfg.get("providers")["ollama"]["endpoint"])
             self.assertEqual(cfg.get("stt")["engine"], "auto")
+
+    def test_auto_model_and_thinking(self):
+        from core.ai_engine import _drop_think, fastest, is_thinking_model
+        models = [{"name": "qwen2.5:7b", "size": 4_700_000_000}, {"name": "phi4-mini:latest", "size": 2_500_000_000},
+                  {"name": "qwen3:4b", "size": 2_600_000_000}, {"name": "qwen2.5:3b", "size": 1_900_000_000},
+                  {"name": "nomic-embed-text:latest", "size": 270_000_000}]
+        self.assertEqual(fastest(models), "qwen2.5:3b")          # smallest chat model, embeddings skipped
+        self.assertIsNone(fastest([]))
+        self.assertTrue(is_thinking_model("qwen3:4b"))
+        self.assertFalse(is_thinking_model("qwen3:4b-instruct-2507-q4_K_M"))
+        self.assertFalse(is_thinking_model("qwen2.5:3b"))
+        text, inside = _drop_think("<think>hmm", False)
+        self.assertEqual((text, inside), ("", True))
+        self.assertEqual(_drop_think("ok</think>Hello", True), ("Hello", False))
+        with tempfile.TemporaryDirectory() as tmp:
+            import json
+            path = Path(tmp) / "c.json"
+            path.write_text(json.dumps({"config_version": 4,
+                                        "providers": {"ollama": {"model": "qwen2.5:7b"}}}))
+            self.assertEqual(Config(path).get("providers")["ollama"]["model"], "auto")
+            path.write_text(json.dumps({"config_version": 4, "providers": {"ollama": {"model": "phi4-mini"}}}))
+            self.assertEqual(Config(path).get("providers")["ollama"]["model"], "phi4-mini")  # own choice kept
 
     def test_examples_pick_top_two(self):
         from core.examples_index import ExampleIndex
@@ -268,14 +290,35 @@ class LiveMeetingTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): return False
 
+        import json as _json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        sent = {}
+
+        class Fake(BaseHTTPRequestHandler):  # a tiny local "Ollama"
+            def log_message(self, *a): pass
+            def do_GET(self):
+                body = b'{"models":[{"name":"qwen2.5:7b","size":4700000000},{"name":"qwen2.5:3b","size":1900000000}]}'
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                sent.update(_json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                body = (b'{"message":{"content":"\xe2\x80\xa2 Hi"}}\n\n'
+                        b'{"message":{"content":" there"},"done":true}\n')
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config(Path(tmp) / "c.json")
+            cfg.data["providers"]["ollama"]["endpoint"] = f"http://127.0.0.1:{server.server_address[1]}/api/chat"
             engine = AIEngine(cfg)
             got = []
-            engine._post = lambda *a, **k: Resp([b'{"message":{"content":"\xe2\x80\xa2 Hi"}}', b"",
-                                                 b'{"message":{"content":" there"},"done":true}'])
             self.assertEqual(engine.stream_chat([], "s", on_token=got.append), "• Hi there")
             self.assertEqual(got, ["• Hi", " there"])
+            self.assertEqual(sent["model"], "qwen2.5:3b")  # Auto -> fastest installed
+            server.shutdown()
             cfg.data["provider"] = "groq"
             cfg.data["providers"]["groq"]["api_key"] = "k"
             engine._post = lambda *a, **k: Resp([b'data: {"choices":[{"delta":{"content":"A"}}]}',

@@ -100,10 +100,20 @@ class SettingsPanel(QFrame):
         self.provider.currentIndexChanged.connect(self._provider_changed)
         form.addRow("Provider", self.provider)
         self.endpoint = QLineEdit()
-        self.model = QLineEdit()
+        # Ollama: the models in `ollama list` (smallest = fastest first) + Auto; others: type a name
+        self.model = QComboBox(editable=True)
+        self.model.setToolTip("⚡ Auto uses the fastest model you have pulled (the smallest one).\n"
+                              "Pull more with: ollama pull qwen2.5:3b / qwen3:4b / phi4-mini")
+        models_refresh = QPushButton("↻")
+        models_refresh.setFixedWidth(30)
+        models_refresh.setToolTip("Reload the list from Ollama")
+        models_refresh.clicked.connect(lambda: self._fill_models(self._model_value()))
         self.api_key = QLineEdit(echoMode=QLineEdit.EchoMode.Password, placeholderText="or use env var")
         form.addRow("Endpoint", self.endpoint)
-        form.addRow("Model", self.model)
+        model_row = QHBoxLayout()
+        model_row.addWidget(self.model, 1)
+        model_row.addWidget(models_refresh)
+        form.addRow("Model", model_row)
         form.addRow("API key", self.api_key)
         self.fallback = QCheckBox("Auto-fallback to NIM / Groq")
         form.addRow(self.fallback)
@@ -209,15 +219,39 @@ class SettingsPanel(QFrame):
     def _store_provider_fields(self):
         if self._current_provider:
             p = self._providers.setdefault(self._current_provider, {})
-            p.update(endpoint=self.endpoint.text().strip(), model=self.model.text().strip(),
+            p.update(endpoint=self.endpoint.text().strip(), model=self._model_value(),
                      api_key=self.api_key.text().strip())
+
+    def _model_value(self):
+        """Model name to save: the chosen item's name, or what was typed."""
+        text = self.model.currentText().strip()
+        i = self.model.findText(text)
+        return (self.model.itemData(i) if i >= 0 and self.model.itemData(i) else text)
+
+    def _fill_models(self, current):
+        self.model.clear()
+        if self.provider.currentData() == "ollama":
+            from core.ai_engine import AIEngine
+            engine = AIEngine(self.cfg)
+            models = sorted(engine.installed_models(max_age=0), key=lambda m: m.get("size") or 0)
+            fastest = engine.resolve_model("auto") if models else ""
+            self.model.addItem(f"⚡ Auto — fastest installed{f' ({fastest})' if fastest else ''}", "auto")
+            for m in models:
+                size = f" · {m['size'] / 1e9:.1f} GB" if m.get("size") else ""
+                self.model.addItem(f"{m['name']}{size}", m["name"])
+        i = self.model.findData(current)
+        if i >= 0:
+            self.model.setCurrentIndex(i)
+        else:
+            self.model.setEditText(current)
 
     def _provider_changed(self, *_):
         self._store_provider_fields()
         key = self.provider.currentData()
         p = self._providers.get(key, {})
         self.endpoint.setText(p.get("endpoint", ""))
-        self.model.setText(p.get("model", ""))
+        self._current_provider = None  # don't store while refilling
+        self._fill_models(p.get("model", ""))
         self.api_key.setText(p.get("api_key", ""))
         self.api_key.setEnabled(key != "ollama")
         self._current_provider = key

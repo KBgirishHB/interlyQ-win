@@ -6,8 +6,13 @@ Token optimisation built in:
   * Ollama keep_alive so the model is not reloaded between questions
   * JSON mode for flashcards / quizzes (no wasted prose to parse around)
 """
+import http.client
 import json
 import re
+import socket
+import threading
+import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -132,6 +137,45 @@ def parse_json(text):
     raise AIError("The model returned an unreadable answer. Please try again.")
 
 
+class Aborted(Exception):
+    """The request was cancelled on purpose (a newer question); not an error, no fallback."""
+
+
+AUTO_MODEL = "auto"
+# Models with a "thinking" step: switched off for fast, direct meeting answers
+THINKING_PREFIXES = ("qwen3", "deepseek-r1", "magistral", "gpt-oss", "phi4-reasoning")
+# Not chat models: never picked by Auto
+NON_CHAT = ("embed", "bge", "minilm", "nomic", "rerank", "llava", "vision", "moondream")
+
+
+def is_thinking_model(name):
+    base = (name or "").lower().split("/")[-1]
+    return base.startswith(THINKING_PREFIXES) and "instruct" not in base
+
+
+def _drop_think(piece, inside):
+    """Remove <think>…</think> text a model may still emit. Returns (visible text, still inside)."""
+    out = ""
+    while piece:
+        if inside:
+            end = piece.find("</think>")
+            if end < 0:
+                return out, True
+            piece, inside = piece[end + 8:], False
+        else:
+            start = piece.find("<think>")
+            if start < 0:
+                return out + piece, False
+            out, piece, inside = out + piece[:start], piece[start + 7:], True
+    return out, inside
+
+
+def fastest(models):
+    """Smallest installed chat model = fastest on the same PC. models: [{name, size}]."""
+    chat = [m for m in models if m.get("name") and not any(x in m["name"].lower() for x in NON_CHAT)]
+    return min(chat, key=lambda m: m.get("size") or 1 << 62)["name"] if chat else None
+
+
 def _error_text(resp):
     try:
         body = resp.json()
@@ -146,6 +190,31 @@ def _error_text(resp):
 class AIEngine:
     def __init__(self, config):
         self.cfg = config
+        self._tags, self._tags_at = None, 0.0
+
+    # ---- models ------------------------------------------------------------
+    def installed_models(self, max_age=30.0):
+        """[{name, size}] from `ollama list` (cached briefly). [] if Ollama is not running."""
+        if self._tags is not None and time.monotonic() - self._tags_at < max_age:
+            return self._tags
+        base = self.cfg.provider_settings("ollama")["endpoint"].split("/api/")[0]
+        try:
+            resp = requests.get(f"{base}/api/tags", timeout=2)
+            resp.raise_for_status()
+            models = [{"name": m.get("name", ""), "size": m.get("size") or 0}
+                      for m in resp.json().get("models", [])]
+        except (requests.RequestException, ValueError):
+            return self._tags or []
+        self._tags, self._tags_at = models, time.monotonic()
+        return models
+
+    def resolve_model(self, model):
+        """'auto' (or a model that isn't pulled) -> the fastest installed model."""
+        models = self.installed_models()
+        names = {m["name"] for m in models}
+        if model and model != AUTO_MODEL and (model in names or f"{model}:latest" in names or not models):
+            return model
+        return fastest(models) or (model if model != AUTO_MODEL else "qwen2.5:3b")
 
     # ---- public ----------------------------------------------------------
     def chat(self, messages, system, task="answer", max_tokens=None, json_mode=False):
@@ -166,20 +235,23 @@ class AIEngine:
             message += "\n(Fallback also failed — " + "; ".join(errors[1:]) + ")"
         raise AIError(message)
 
-    def stream_chat(self, messages, system, task="meeting", on_token=None, max_tokens=None):
+    def stream_chat(self, messages, system, task="meeting", on_token=None, max_tokens=None, on_abort=None):
         """Stream the reply piece by piece to on_token(str); returns the full text.
 
+        on_abort(fn) receives a function that cancels the request immediately.
         If streaming fails before any text arrived, falls back to chat() (which
         also tries the fallback providers).
         """
         name = self.cfg.get("provider", "ollama")
         settings = self.cfg.provider_settings(name)
         model = settings.get("task_models", {}).get(task) or settings["model"]
+        if name == "ollama":
+            model = self.resolve_model(model)
         limit = max_tokens or self.cfg.get("max_tokens", {}).get(task, 200)
         msgs = [{"role": "system", "content": system}] + list(messages)
         parts = []
         try:
-            pieces = (self._stream_ollama(settings, model, msgs, limit) if name == "ollama"
+            pieces = (self._stream_ollama(settings, model, msgs, limit, on_abort) if name == "ollama"
                       else self._stream_openai(name, settings, model, msgs, limit))
             for piece in pieces:
                 parts.append(piece)
@@ -206,15 +278,14 @@ class AIEngine:
         keep = self.cfg.get("ollama_keep_alive", "30m")
         try:
             if system:
-                requests.post(f"{base}/api/chat", timeout=300, json={
-                    "model": settings.get("task_models", {}).get("meeting") or settings["model"],
-                    "stream": False, "keep_alive": keep,
-                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": "ready?"}],
-                    "options": {"num_predict": 1, "num_ctx": self.cfg.get("num_ctx", 4096),
-                                "temperature": self.cfg.get("temperature", 0.3)}})
+                model = self.resolve_model(settings.get("task_models", {}).get("meeting") or settings["model"])
+                payload = self._ollama_payload(model, [{"role": "system", "content": system},
+                                                       {"role": "user", "content": "ready?"}], 1)
+                payload["keep_alive"] = keep
+                requests.post(f"{base}/api/chat", timeout=300, json=payload)
                 return
             requests.post(f"{base}/api/generate", timeout=120,
-                          json={"model": settings["model"], "keep_alive": keep})
+                          json={"model": self.resolve_model(settings["model"]), "keep_alive": keep})
         except requests.RequestException:
             pass  # ping() already reports a missing Ollama
 
@@ -226,16 +297,18 @@ class AIEngine:
             if settings.get("api_key"):
                 return True, f"{PROVIDERS[name]} · {settings['model']}"
             return False, f"{PROVIDERS[name]} API key missing (Settings or ${API_KEY_ENV[name]})."
-        base = settings["endpoint"].split("/api/")[0]
-        try:
-            resp = requests.get(f"{base}/api/tags", timeout=2)
-            resp.raise_for_status()
-        except requests.RequestException:
+        self._tags = None  # always fresh for the health check
+        models = self.installed_models()
+        if not models and self._tags is None:
             return False, OLLAMA_DOWN
-        installed = {m.get("name", "") for m in resp.json().get("models", [])}
+        if not models:
+            return False, "Ollama is running but no model is pulled. Run: ollama pull qwen2.5:3b"
         model = settings["model"]
-        if model not in installed and f"{model}:latest" not in installed:
-            return False, f"Ollama is running but '{model}' is not pulled. Run: ollama pull {model}"
+        used = self.resolve_model(model)
+        if model == AUTO_MODEL:
+            return True, f"Ollama · Auto → {used} (fastest installed)"
+        if used != model:
+            return True, f"Ollama · '{model}' is not pulled, using {used}"
         return True, f"Ollama · {model}"
 
     # ---- internals ---------------------------------------------------------
@@ -245,7 +318,7 @@ class AIEngine:
         limit = max_tokens or self.cfg.get("max_tokens", {}).get(task, 400)
         msgs = [{"role": "system", "content": system}] + list(messages)
         if name == "ollama":
-            return self._ollama(settings, model, msgs, limit, json_mode)
+            return self._ollama(settings, self.resolve_model(model), msgs, limit, json_mode)
         return self._openai_compatible(name, settings, model, msgs, limit, json_mode)
 
     def _post(self, url, label, **kwargs):
@@ -259,15 +332,21 @@ class AIEngine:
         except requests.RequestException as exc:
             raise AIError(f"Request failed: {exc}")
 
-    def _ollama_request(self, settings, model, msgs, limit, json_mode=False, stream=False):
+    def _ollama_payload(self, model, msgs, limit, json_mode=False, stream=False):
         payload = {
             "model": model, "messages": msgs, "stream": stream,
             "keep_alive": self.cfg.get("ollama_keep_alive", "30m"),
             "options": {"num_predict": limit, "temperature": self.cfg.get("temperature", 0.3),
                         "num_ctx": self.cfg.get("num_ctx", 4096)},
         }
+        if is_thinking_model(model):
+            payload["think"] = False  # qwen3 & co: answer directly, no slow thinking step
         if json_mode:
             payload["format"] = "json"
+        return payload
+
+    def _ollama_request(self, settings, model, msgs, limit, json_mode=False, stream=False):
+        payload = self._ollama_payload(model, msgs, limit, json_mode, stream)
         resp = self._post(settings["endpoint"], "ollama", json=payload, stream=stream)
         if resp.status_code == 404:
             raise AIError(f"Model '{model}' not found. Run: ollama pull {model}")
@@ -275,12 +354,55 @@ class AIEngine:
             raise AIError(f"Ollama error {resp.status_code}: {_error_text(resp)}")
         return resp
 
-    def _stream_ollama(self, settings, model, msgs, limit):
-        resp = self._ollama_request(settings, model, msgs, limit, stream=True)
-        with resp:
-            for line in resp.iter_lines():
+    def _stream_ollama(self, settings, model, msgs, limit, on_abort=None):
+        """Stream over a plain HTTP connection whose socket can be closed from another thread:
+        cancelling then stops Ollama at once (even during prompt processing), instead of the
+        old answer running on and making the next question wait."""
+        url = urlsplit(settings["endpoint"])
+        conn_cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = conn_cls(url.hostname, url.port or (443 if url.scheme == "https" else 80),
+                        timeout=self.cfg.get("request_timeout", 120))
+        aborted = threading.Event()
+
+        def abort():
+            aborted.set()
+            sock = conn.sock
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            conn.close()
+
+        if on_abort:
+            on_abort(abort)
+        body = json.dumps(self._ollama_payload(model, msgs, limit, stream=True)).encode("utf-8")
+        try:
+            try:
+                conn.request("POST", url.path or "/api/chat", body, {"Content-Type": "application/json"})
+                resp = conn.getresponse()
+            except (OSError, http.client.HTTPException) as exc:
+                if aborted.is_set():
+                    raise Aborted()
+                if isinstance(exc, TimeoutError) or "timed out" in str(exc):
+                    raise AIError("The model timed out (it may still be loading). Please try again.")
+                raise AIError(OLLAMA_DOWN)
+            if resp.status == 404:
+                raise AIError(f"Model '{model}' not found. Run: ollama pull {model}")
+            if resp.status >= 400:
+                raise AIError(f"Ollama error {resp.status}: {resp.read(300).decode('utf-8', 'replace')}")
+            thinking = False
+            while True:
+                try:
+                    line = resp.readline()
+                except (OSError, http.client.HTTPException):
+                    if aborted.is_set():
+                        raise Aborted()
+                    raise AIError("Connection to Ollama was lost. Please try again.")
                 if not line:
-                    continue
+                    if aborted.is_set():
+                        raise Aborted()
+                    break
                 try:
                     data = json.loads(line)
                 except ValueError:
@@ -289,9 +411,13 @@ class AIEngine:
                     raise AIError(f"Ollama error: {data['error']}")
                 piece = (data.get("message") or {}).get("content", "")
                 if piece:
-                    yield piece
+                    piece, thinking = _drop_think(piece, thinking)
+                    if piece:
+                        yield piece
                 if data.get("done"):
                     break
+        finally:
+            conn.close()
 
     def _ollama(self, settings, model, msgs, limit, json_mode):
         resp = self._ollama_request(settings, model, msgs, limit, json_mode)

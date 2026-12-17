@@ -48,12 +48,23 @@ class StreamWorker(QObject):
         super().__init__()
         self.engine, self.messages, self.system, self.task = engine, messages, system, task
         self._cancel = threading.Event()
+        self._abort = None  # closes the open Ollama connection (set by the engine)
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
 
     def cancel(self):
+        """Stop now: closing the connection makes Ollama drop the request at once, even while
+        it is still reading the prompt, so the next question doesn't wait behind this one."""
         self._cancel.set()
+        abort = self._abort
+        if abort:
+            abort()
+
+    def _set_abort(self, fn):
+        self._abort = fn
+        if self._cancel.is_set():
+            fn()
 
     def is_cancelled(self):
         return self._cancel.is_set()
@@ -66,7 +77,7 @@ class StreamWorker(QObject):
     def _run(self):
         try:
             text = self.engine.stream_chat(self.messages, self.system, task=self.task,
-                                           on_token=self._on_token)
+                                           on_token=self._on_token, on_abort=self._set_abort)
         except _Stopped:
             return
         except Exception as exc:
